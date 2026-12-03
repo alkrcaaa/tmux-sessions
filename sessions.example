@@ -1,0 +1,6 @@
+# Copy to ~/.config/tmux-sessions/sessions and edit.
+# One "name=dir" per line. '#' starts a comment, '~' is expanded.
+api=~/code/api
+infra=~/code/infra
+notes=~/notes
+scratch=~
