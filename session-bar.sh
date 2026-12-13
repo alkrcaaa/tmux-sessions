@@ -60,6 +60,49 @@ while IFS='|' read -r sid name alerts path; do
     sids+=("$sid"); labels+=("$label"); alerts_of+=("$alerts")
 done < <(tmux list-sessions -F '#{session_id}|#{session_name}|#{session_alerts}|#{pane_current_path}')
 
+if [[ $row == "badge" ]]; then
+    ask_list=""; work=0; idle=0
+    for i in "${!sids[@]}"; do
+        sid=${sids[i]}
+        case ${state[$sid]:-0} in
+            3) ask_list+="${ask_list:+, }${labels[i]//#/##}" ;;
+            2) work=$(( work + 1 )) ;;
+            1) idle=$(( idle + 1 )) ;;
+        esac
+    done
+    state_file="/tmp/tmux-agent-wait-${UID:-0}"
+    prev_wait=""
+    [[ -f $state_file ]] && prev_wait=$(cat "$state_file" 2>/dev/null || true)
+    if [[ $ask_list != "$prev_wait" ]]; then
+        printf "%s" "$ask_list" > "$state_file" 2>/dev/null || true
+        if [[ -n $ask_list ]]; then
+            # Notify only for sessions newly entering WAIT state.
+            new_names=""
+            IFS=", " read -r -a cur_arr <<< "$ask_list"
+            for item in "${cur_arr[@]}"; do
+                [[ -z $item ]] && continue
+                case ", $prev_wait, " in
+                    *", $item, "*) ;;
+                    *) new_names+="${new_names:+, }$item" ;;
+                esac
+            done
+            if [[ -n $new_names ]]; then
+                if command -v notify-send >/dev/null 2>&1; then
+                    notify-send -a "tmux-sessions" "Agent waiting for you" "$new_names needs approval" 2>/dev/null &
+                elif command -v osascript >/dev/null 2>&1; then
+                    osascript -e "display notification "$new_names needs approval" with title "tmux-sessions"" 2>/dev/null &
+                fi
+            fi
+        fi
+    fi
+    out=""
+    [[ -n $ask_list ]] && out+="#[fg=$c_white,bg=$c_red,bold] WAIT: ${ask_list} #[default] "
+    (( work > 0 ))     && out+="#[fg=$c_yellow,bold]${work} RUN#[default] "
+    (( idle > 0 ))     && out+="#[fg=$c_green]${idle} IDLE#[default] "
+    printf "%s" "$out"
+    exit 0
+fi
+
 if (( row == 1 )); then
     out=""
     # Sessions waiting for an approval come first, so they are hard to miss.

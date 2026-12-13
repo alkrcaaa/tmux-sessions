@@ -54,29 +54,41 @@ Then run `tmux-sessions` with no arguments.
 Order of precedence: command-line `name=dir` arguments, then the config file,
 then the six defaults. Set `TMUX_SESSIONS_CONF` to use a different config path.
 
-## Optional status bar
+## Optional status bar & agent popups
 
-`status.conf` turns the top of tmux into a three-row bar (tmux 3.4 or newer):
+`status.conf` configures a single-row top status bar with clickable popups for sessions,
+AI coding agents, and local git branches (tmux 3.4+, `fzf` recommended):
 
 ```
- ● api │ ◆ infra │ notes │ ● scratch
- api  0:zsh  1:vim                                        ⎇ main  14:05
- ◆ waiting for you: infra   ◆ needs approval  ● working  ● your turn  ■ bell  ■ this session
+ ☰ api  0:zsh  1:vim        WAIT: infra  1 RUN  2 IDLE  ▣ Agents │ ⎇ main │ 14:05
 ```
 
-- Row 1: every session as a tab, labelled with the folder of its active pane. `cd` into
-  a project and the tab follows.
-- Agents (`claude`, `agy`, `qwen`, `gemini`, `codex`, `aider`, `opencode`) get a marker,
-  worst state wins: red `◆` needs approval, yellow `●` working, green `●` finished and
-  waiting for your next prompt. `●2` means two agents.
-- Tab colours: blue is the session you are in, red a session waiting for your approval,
-  orange a session whose pane rang the bell. Tabs that do not fit are counted as `+N`
-  (red `+N ◆` if one of them is waiting).
-- Row 2: the session name, its windows, and on the right the git branch of the active
-  pane (`⎇`, a short commit id when detached) and the time.
-- Row 3: sessions waiting for you, then the legend.
-- Split windows label each pane on its top border, e.g. `1: claude · api · <title>`,
-  so you can tell which pane runs which agent. Single-pane windows have no label.
+- **Left (`☰ <session>` / `prefix + b`):** opens a left-docked vertical session sidebar
+  (`session-sidebar.sh`) listing every session with agent status markers, pane counts,
+  and a live bottom preview. Double-click or press `Enter` to switch.
+- **Agent status badge & notifications (`session-bar.sh`):** tracks running agent panes
+  (`claude`, `agy`, `qwen`, `gemini`, `codex`, `aider`, `opencode`) every 3 seconds.
+  Shows a red `WAIT: <session>` badge when an agent needs approval, plus `N RUN` and
+  `N IDLE` counters. Sends a one-shot desktop notification (`notify-send` on Linux,
+  `osascript` on macOS) whenever a session newly enters the `WAIT` state.
+- **Agents popup (`▣ Agents` / `prefix + a`):** opens `agent-switcher.sh` with a live
+  ANSI screen preview on the right:
+  - `Enter`: jump to the selected agent pane
+  - `Tab`: toggle the right preview between live screen and live `git status` / `git diff`
+  - Click `✓ YES / APPROVE` (footer) or press `F1`–`F3` / `Alt-1`–`Alt-3`: approve prompts
+    without leaving your current pane
+  - `Ctrl-o`: send a typed reply directly to the selected pane
+  - `Ctrl-k`: copy the last 60 lines of the selected pane to the clipboard
+  - `agent-switcher.sh --json`: machine-readable list of running agents (`pane_id`,
+    `session`, `agent`, `state`, `cwd`, `branch`, `title`)
+- **Quick jump (`prefix + Tab`):** jumps directly to the next waiting (or idle) agent pane.
+- **Git branch picker (`⎇ <branch>` / `prefix + g`):** opens `branch-picker.sh` for the
+  active pane's repository, listing local branches with `git log --graph` preview and
+  switching on selection.
+- **Floating panes (`prefix + f`):** toggles the active pane between tiled and floating
+  (tmux 3.8+).
+- **Split pane labels:** split windows label each pane on its top border
+  (`index: command · dir · title`). Single-pane windows keep the full height.
 
 Add one line to `~/.tmux.conf` and reload:
 
@@ -84,14 +96,13 @@ Add one line to `~/.tmux.conf` and reload:
 source-file ~/tmux-sessions/status.conf
 ```
 
-Clicking a tab (or a window) needs `set -g mouse on`. The file replaces your status
-bar colours and status-left/right, so skip it if you like your own.
+Clicking bar buttons and popups needs `set -g mouse on`. All popups share a Catppuccin
+Mocha theme with rounded borders and a clickable `[✕ Close]` header.
 
 Agent states are read from the bottom 15 lines of each agent pane every 3 seconds: a
 permission prompt (`1. Yes`, `Allow execution`, `Waiting for user confirmation`,
-`Enter to select`, `(y/n)`) means approval, `esc to interrupt` / `esc to cancel` or a
-spinner in the pane title means working, anything else means your turn. It is a
-heuristic on screen text: a CLI that words its prompt differently shows as "your turn".
+`Enter to select`, `(y/n)`, `Action Required`) means waiting, `esc to interrupt` /
+`esc to cancel` or a spinner in the pane title means working, anything else means idle.
 
 ## Optional mouse setup
 
