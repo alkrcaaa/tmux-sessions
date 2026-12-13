@@ -617,7 +617,7 @@ class Dashboard:
                     continue
                 if key == c.KEY_MOUSE:
                     _, x, y, _, mask = c.getmouse()
-                    if mask & (c.BUTTON4_PRESSED | c.BUTTON5_PRESSED):
+                    if mask & (c.BUTTON4_PRESSED | getattr(c, "BUTTON5_PRESSED", 0)):
                         delta = -1 if mask & c.BUTTON4_PRESSED else 1
                         if x >= self.divider or (
                             self.divider == self.screen.getmaxyx()[1] and y >= self.preview_top

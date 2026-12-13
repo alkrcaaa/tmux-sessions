@@ -80,7 +80,7 @@ class PrivateServer(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.base = Path(temp.name)
+        self.base = Path(temp.name).resolve()
         self.socket = self.base / "isolated"
         self.env = dict(
             os.environ,
@@ -169,10 +169,9 @@ class PrivateServer(unittest.TestCase):
 
     def test_agent_roundtrip(self):
         # A synthetic process called codex with no model or network access.
-        fake = self.base / "codex"
-        shutil.copyfile(shutil.which("cat"), fake)
-        fake.chmod(0o700)
-        pane = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", str(fake))
+        fake = self.base / "codex.py"
+        fake.write_text("import sys\nfor line in sys.stdin: print(line, flush=True)\n")
+        pane = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "python3", str(fake))
         self.tmux("send-keys", "-t", pane, "ready", "Enter")
         time.sleep(0.15)
         rows = json.loads(self.cli("agents", "--json"))
@@ -250,7 +249,12 @@ class PrivateServer(unittest.TestCase):
             for n, line in enumerate(screen.splitlines()):
                 if label in line:
                     x, y = line.index(label) + 2, n + 1
-                    self.tmux("send-keys", "-t", "seed:dashboard", "-l", f"\033[<0;{x};{y}M\033[<0;{x};{y}m")
+                    sgr = self.tmux("display", "-pt", "seed:dashboard", "#{mouse_sgr_flag}")
+                    event = f"\033[<0;{x};{y}M\033[<0;{x};{y}m"
+                    if sgr == "0":
+                        pos = chr(x + 32) + chr(y + 32)
+                        event = f"\033[M {pos}\033[M#{pos}"
+                    self.tmux("send-keys", "-t", "seed:dashboard", "-l", event)
                     return
             self.fail(label)
 

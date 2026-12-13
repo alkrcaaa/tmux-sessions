@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -93,13 +94,16 @@ def state_of(screen, title):
 def process_table():
     # Keep only process identity and resource totals. Never persist command arguments.
     table = {}
-    for line in run("ps", "-Ao", "pid=,ppid=,pgid=,tpgid=,pcpu=,rss=,comm=,args=", check=False).splitlines():
+    # Darwin truncates comm to the first 16 characters of the executable path.
+    command = "ucomm" if sys.platform == "darwin" else "comm"
+    fields = f"pid=,ppid=,pgid=,tpgid=,pcpu=,rss=,{command}=,args="
+    for line in run("ps", "-Ao", fields, check=False).splitlines():
         parts = line.split(None, 7)
         if len(parts) != 8:
             continue
         pid, parent, group, foreground, cpu, rss, comm, argv = parts
         name = Path(comm).name
-        if name in ("node", "nodejs", "bun", "python", "python3"):
+        if name in ("node", "nodejs", "bun", "python", "python3", "Python"):
             script = next((x for x in argv.split()[1:] if not x.startswith("-")), "")
             if Path(script).stem in AGENTS:
                 name = Path(script).stem
