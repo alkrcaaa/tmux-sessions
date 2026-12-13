@@ -1,0 +1,271 @@
+"""Functional checks use only private sockets and synthetic terminals."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import team
+import workspace
+
+
+class State(unittest.TestCase):
+    def test_portable_project_roots(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cfg = Path(folder)
+            root = cfg / "Örnek Projeler"
+            project = root / "first"
+            project.mkdir(parents=True)
+            (cfg / "projects").write_text(f"# local search roots\n{root}\n{root}\n")
+            with patch.object(workspace, "CONFIG", cfg), patch.dict(os.environ, {"TMUX_PROJECTS": ""}):
+                self.assertEqual(list(workspace.project_dirs()), [project])
+                with patch.dict(os.environ, {"TMUX_PROJECTS": str(project)}):
+                    self.assertEqual(list(workspace.project_dirs()), [])
+
+    def test_snapshot_paths_use_home(self):
+        self.assertEqual(workspace.portable_path(str(Path.home() / "Code" / "repo")), "~/Code/repo")
+        self.assertEqual(workspace.portable_path(str(Path.home())), "~")
+
+    def test_states(self):
+        self.assertEqual(team.state_of("Allow execution", ""), "waiting")
+        self.assertEqual(team.state_of("ESC to interrupt", ""), "working")
+        self.assertEqual(team.state_of("Ready", ""), "idle")
+        self.assertEqual(team.state_of("", ""), "unknown")
+
+    def test_safe_targets(self):
+        items = [{"agent": "qwen", "state": "idle", "session": "test", "pane_id": p} for p in ("%1", "%2")]
+        with self.assertRaises(ValueError):
+            team.find_agent("qwen", items)
+        self.assertEqual(team.find_agent("%2", items), items[1])
+
+    def test_foreground(self):
+        table = {
+            "1": ("0", "1", "2", 1, 1024, "bash"),
+            "2": ("1", "2", "2", 2, 1024, "qwen"),
+            "3": ("1", "3", "2", 0, 1024, "agy"),
+        }
+        self.assertEqual(team.resources(table, "1", "node"), ("qwen", "2", 3, 3))
+
+    def test_refuse_stale_or_shared(self):
+        row = {
+            "pane_id": "%7",
+            "session": "x",
+            "agent": "qwen",
+            "state": "idle",
+            "process": "2",
+            "branch": "dev",
+            "cwd": "/",
+            "blocked": False,
+            "shared": [],
+        }
+        for change in [{"process": "3"}, {"state": "waiting"}, {"shared": ["%8"]}, {"blocked": True}]:
+            with (
+                patch.object(team, "panes", return_value=[{**row, **change}]),
+                patch.object(team, "tm") as tm,
+            ):
+                with self.assertRaises(ValueError):
+                    team.deliver(row, "task", True)
+                tm.assert_not_called()
+
+
+class PrivateServer(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+        self.socket = self.base / "isolated"
+        self.env = dict(
+            os.environ,
+            TMUX=str(self.socket) + ",0,0",
+            TMUX_PANE="%0",
+            XDG_CONFIG_HOME=str(self.base),
+            XDG_STATE_HOME=str(self.base),
+            TMUX_SESSIONS_QUIET="1",
+            SHELL=shutil.which("sh"),
+            PREFIX_BIN=str(self.base / "bin with spaces"),
+            HOME=str(self.base),
+        )
+        self.tmux("new-session", "-d", "-s", "seed", "-x", "125", "-y", "32", "sleep 90")
+        # Only stop a named fixture process on this test's private socket.
+        self.addCleanup(self.cleanup_sessions)
+
+    def cleanup_sessions(self):
+        for sid in self.tmux("list-sessions", "-F", "#{session_id}", check=False).splitlines():
+            self.tmux("kill-session", "-t", sid, check=False)
+
+    def cmd(self, *args, check=True):
+        p = subprocess.run(
+            args, env=self.env, cwd=self.base, check=False, capture_output=True, text=True, timeout=10
+        )
+        if check:
+            self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout.strip()
+
+    def tmux(self, *args, **kw):
+        return self.cmd("tmux", "-S", str(self.socket), "-f", "/dev/null", *args, **kw)
+
+    def cli(self, *args, **kw):
+        return self.cmd(str(ROOT / "tmux-sessions.sh"), *args, **kw)
+
+    def test_profile_and_restore(self):
+        path = self.base / "my project"
+        path.mkdir()
+        profile = self.base / "dev.json"
+        profile.write_text(
+            json.dumps(
+                {
+                    "sessions": [
+                        {
+                            "name": "qa",
+                            "windows": [
+                                {"name": "editor", "panes": [str(path), str(self.base)]},
+                                {"name": "runner", "panes": [str(path)]},
+                            ],
+                        }
+                    ]
+                }
+            )
+        )
+        self.cli("open", str(profile))
+        self.cli("open", str(profile))
+        self.assertEqual(self.tmux("list-windows", "-t", "qa", "-F", "#{window_panes}"), "2\n1")
+        self.tmux("select-layout", "-t", "qa:editor", "even-vertical")
+        self.cli("save", "saved")
+        self.tmux("kill-session", "-t", "qa")
+        self.cli("restore", "saved")
+        self.assertEqual(
+            self.tmux("list-panes", "-t", "qa:editor", "-F", "#{pane_current_path}").splitlines(),
+            [str(path), str(self.base)],
+        )
+        self.assertEqual(self.tmux("list-panes", "-t", "qa:editor", "-F", "#{pane_left}"), "0\n0")
+
+    def test_link_and_project_reuse(self):
+        self.cmd(str(ROOT / "install.sh"))
+        executable = str(Path(self.env["PREFIX_BIN"]) / "tmux-sessions")
+        project = self.base / "my project"
+        project.mkdir()
+        self.assertEqual(self.cmd(executable, "project", str(project)), "my project")
+        self.assertEqual(self.cmd(executable, "project", str(project)), "my project")
+        self.assertEqual(
+            self.tmux("list-sessions", "-F", "#{session_name}").splitlines(), ["my project", "seed"]
+        )
+        self.assertIn("Profiles", self.cmd(executable, "doctor"))
+
+    def test_invalid_profile_before_creation(self):
+        p = self.base / "bad.json"
+        p.write_text(
+            json.dumps({"sessions": [{"name": "first"}, {"name": "second", "cwd": "missing-for-test"}]})
+        )
+        self.cli("open", str(p), check=False)
+        self.assertEqual(self.tmux("list-sessions", "-F", "#{session_name}"), "seed")
+
+    def test_agent_roundtrip(self):
+        # A synthetic process called codex with no model or network access.
+        fake = self.base / "codex"
+        shutil.copyfile(shutil.which("cat"), fake)
+        fake.chmod(0o700)
+        pane = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", str(fake))
+        self.tmux("send-keys", "-t", pane, "ready", "Enter")
+        time.sleep(0.15)
+        rows = json.loads(self.cli("agents", "--json"))
+        self.assertEqual([r["agent"] for r in rows], ["codex"])
+        task = self.base / "test.md"
+        task.write_text("Review file A\nReport checks")
+        key = self.cli("assign", pane, "--task", str(task))
+        self.assertEqual(json.loads(self.cli("agents", "--json"))[0]["task_id"], key)
+        self.assertIn(key, self.tmux("capture-pane", "-p", "-t", pane))
+        self.cli("finish", key, "All checks passed")
+        self.assertEqual(self.cli("wait", "codex", "--timeout", "1"), "All checks passed")
+        self.assertEqual(self.cli("result", key), "All checks passed")
+        self.assertIn("done", self.cli("history"))
+        self.assertIsNone(json.loads(self.cli("agents", "--json"))[0]["task_id"])
+
+    def test_git_and_worktree(self):
+        repo = self.base / "my repo"
+        self.cmd("git", "init", "-q", "-b", "main", str(repo))
+        self.cmd(
+            "git",
+            "-C",
+            str(repo),
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.org",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "test",
+        )
+        path = team.worktree(str(repo), "review")
+        self.assertEqual(team.repo_info(str(path))[1], "review")
+        (repo / "readme").write_text("staged")
+        self.cmd("git", "-C", str(repo), "add", "readme")
+        self.assertIn("+staged", team.diff(str(repo)))
+        with patch.object(team, "panes", return_value=[]), self.assertRaisesRegex(ValueError, "Uncommitted"):
+            team.switch_branch(str(repo), "review", "main")
+        with (
+            patch.object(
+                team,
+                "panes",
+                return_value=[{"state": "idle", "agent": "codex", "root": str(repo), "pane_id": "%5"}],
+            ),
+            self.assertRaisesRegex(ValueError, "Agent on"),
+        ):
+            team.switch_branch(str(repo), "review", "main")
+
+    def test_mouse_dashboard(self):
+        self.tmux(
+            "new-window",
+            "-d",
+            "-n",
+            "dashboard",
+            "-t",
+            "seed:",
+            "env",
+            "TERM=xterm-256color",
+            "python3",
+            "-B",
+            str(ROOT / "sessions.py"),
+            "ui",
+            "Sessions",
+        )
+
+        def frame(needle):
+            for _ in range(30):
+                screen = self.tmux("capture-pane", "-p", "-t", "seed:dashboard")
+                if needle in screen:
+                    return screen
+                time.sleep(0.08)
+            self.fail("Missing " + needle + " in " + screen[-650:])
+
+        def click(screen, label):
+            for n, line in enumerate(screen.splitlines()):
+                if label in line:
+                    x, y = line.index(label) + 2, n + 1
+                    self.tmux("send-keys", "-t", "seed:dashboard", "-l", f"\033[<0;{x};{y}M\033[<0;{x};{y}m")
+                    return
+            self.fail(label)
+
+        click(frame("Live preview"), "Diff")
+        click(frame("Working tree"), "Tools")
+        frame("Environment and dependencies")
+        self.tmux("resize-window", "-t", "seed:dashboard", "-x", "68", "-y", "24")
+        time.sleep(0.25)
+        click(frame("Doctor"), "Layouts")
+        frame("Save layout")
+
+    def test_theme_and_status(self):
+        self.tmux("source-file", str(ROOT / "status.conf"))
+        time.sleep(0.15)
+        self.cli("theme", "Nord")
+        self.assertIn("2e3440", self.tmux("show", "-gv", "status-style"))
+        self.assertEqual(self.tmux("show", "-gv", "mouse"), "on")
+        self.assertIn("Workspace", self.tmux("list-keys", "-T", "root", "MouseDown1Status"))

@@ -1,0 +1,319 @@
+"""Shared tmux snapshot, task handoffs and git safety checks."""
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+import uuid
+from pathlib import Path
+
+HOME = Path.home()
+CONFIG = Path(os.getenv("XDG_CONFIG_HOME") or HOME / ".config") / "tmux-sessions"
+STATE = Path(os.getenv("XDG_STATE_HOME") or HOME / ".local/state") / "tmux-sessions"
+AGENTS = {"codex", "claude", "qwen", "agy", "gemini", "opencode", "aider"}
+WAIT = re.compile(
+    r"waiting for user confirmation|allow execution|^\s*[❯›>]?\s*1\. (yes|allow)\b|"
+    r"enter to select|do you want to (proceed|make|create|allow)|"
+    r"would you like to run|[\[(]y/n[\])]|action required",
+    re.IGNORECASE | re.MULTILINE,
+)
+WORK = re.compile(r"esc to (interrupt|cancel|stop)|ctrl.c to interrupt", re.IGNORECASE)
+FIELDS = [
+    "session_id",
+    "session_name",
+    "window_id",
+    "pane_id",
+    "pane_current_command",
+    "pane_current_path",
+    "pane_pid",
+    "pane_in_mode",
+    "pane_title",
+]
+THEMES = {
+    # background, panel, text, muted, focus, working, idle, waiting
+    "Catppuccin": ("1e1e2e", "313244", "cdd6f4", "a6adc8", "89b4fa", "f9e2af", "a6e3a1", "f38ba8"),
+    "Gruvbox": ("282828", "3c3836", "ebdbb2", "bdae93", "83a598", "fabd2f", "b8bb26", "fb4934"),
+    "Nord": ("2e3440", "434c5e", "eceff4", "d8dee9", "88c0d0", "ebcb8b", "a3be8c", "bf616a"),
+    "Tokyo Night": ("1a1b26", "292e42", "c0caf5", "a9b1d6", "7aa2f7", "e0af68", "9ece6a", "f7768e"),
+}
+
+
+def run(*args, check=True, data=None):
+    p = subprocess.run(args, text=True, input=data, capture_output=True, errors="replace", check=False)
+    if check and p.returncode:
+        raise ValueError(p.stderr.strip() or f"{args[0]} failed")
+    return p.stdout.rstrip("\n")
+
+
+def tm(*args, **kw):
+    return run("tmux", *args, **kw)
+
+
+def git(cwd, *args, check=False):
+    return run("git", "-C", cwd, *args, check=check) if shutil.which("git") else ""
+
+
+def write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as out:
+        json.dump(data, out, ensure_ascii=False, indent=2)
+    os.replace(out.name, path)
+
+
+def read(path, default=None):
+    try:
+        return json.loads(path.read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return default
+
+
+def theme():
+    name = read(CONFIG / "theme.json")
+    return name if name in THEMES else "Catppuccin"
+
+
+def server():
+    identity = tm("display-message", "-p", "#{socket_path}:#{pid}:#{start_time}")
+    return hashlib.sha256(identity.encode()).hexdigest()[:16]
+
+
+def state_of(screen, title):
+    tail = "\n".join([line for line in screen.splitlines() if line.strip()][-15:])
+    if WAIT.search(tail):
+        return "waiting"
+    if WORK.search(tail) or re.match("[⠀-⣿]", title):
+        return "working"
+    return "idle" if tail else "unknown"
+
+
+def process_table():
+    # Keep only process identity and resource totals. Never persist command arguments.
+    table = {}
+    for line in run("ps", "-Ao", "pid=,ppid=,pgid=,tpgid=,pcpu=,rss=,comm=,args=", check=False).splitlines():
+        parts = line.split(None, 7)
+        if len(parts) != 8:
+            continue
+        pid, parent, group, foreground, cpu, rss, comm, argv = parts
+        name = Path(comm).name
+        if name in ("node", "nodejs", "bun", "python", "python3"):
+            script = next((x for x in argv.split()[1:] if not x.startswith("-")), "")
+            if Path(script).stem in AGENTS:
+                name = Path(script).stem
+            elif "/@qwen-code/qwen-code/" in script:
+                name = "qwen"
+            elif "/@anthropic-ai/claude-code/" in script:
+                name = "claude"
+        try:
+            table[pid] = (parent, group, foreground, float(cpu.replace(",", ".")), int(rss), name)
+        except ValueError:
+            continue
+    return table
+
+
+def resources(table, pid, cmd):
+    cpu = rss = 0
+    agent = cmd if cmd in AGENTS else ""
+    leader = pid
+    children = [pid]
+    seen = set()
+    foreground = table.get(pid, (None, None, None))[2]
+    while children:
+        child = children.pop()
+        if child in seen or child not in table:
+            continue
+        seen.add(child)
+        _, group, _, pcpu, kb, name = table[child]
+        cpu += pcpu
+        rss += kb
+        if group == foreground and name in AGENTS:
+            agent, leader = name, child
+        children.extend(k for k, v in table.items() if v[0] == child)
+    return agent, leader, round(cpu, 1), round(rss / 1024, 1)
+
+
+def capture(pid):
+    return tm("capture-pane", "-p", "-t", pid, check=False)
+
+
+def repo_info(path):
+    root = git(path, "rev-parse", "--show-toplevel")
+    if not root:
+        return "", "", ""
+    lines = git(root, "--no-optional-locks", "status", "--porcelain", "--branch").splitlines()
+    branch = git(root, "symbolic-ref", "--short", "-q", "HEAD") or git(root, "rev-parse", "--short", "HEAD")
+    ahead = re.findall(r"(ahead|behind) (\d+)", lines[0] if lines else "")
+    info = " ".join(("↑" if k == "ahead" else "↓") + n for k, n in ahead)
+    return root, branch, (info + (f" Δ{len(lines) - 1}" if len(lines) > 1 else "")).strip()
+
+
+def panes(detail=True):
+    fmt = "\t".join("#{" + k + "}" for k in FIELDS)
+    raw = tm("list-panes", "-a", "-F", fmt, check=False)
+    table = process_table()
+    rows = []
+    repos = {}
+    for line in raw.splitlines():
+        fields = line.split("\t", len(FIELDS) - 1)
+        if len(fields) != len(FIELDS):
+            continue
+        sid, session, wid, pid, cmd, cwd, shell, mode, title = fields
+        agent, leader, cpu, ram = resources(table, shell, cmd)
+        state = state_of(capture(pid), title) if agent else "terminal"
+        row = {
+            "sid": sid,
+            "session": session,
+            "wid": wid,
+            "pane_id": pid,
+            "command": cmd,
+            "cwd": cwd,
+            "agent": agent,
+            "process": leader,
+            "title": title,
+            "state": state,
+            "cpu": cpu,
+            "memory_mb": ram,
+            "blocked": mode != "0",
+        }
+        if detail:
+            if cwd not in repos:
+                repos[cwd] = repo_info(cwd)
+            row["root"], row["branch"], row["git"] = repos[cwd]
+        rows.append(row)
+    if detail:
+        for row in rows:
+            row["shared"] = [
+                p["pane_id"]
+                for p in rows
+                if row["root"] and p["root"] == row["root"] and p["pane_id"] != row["pane_id"] and p["agent"]
+            ]
+    return rows
+
+
+def agents(rows):
+    priority = ["waiting", "working", "idle", "unknown"]
+    return sorted([p for p in rows if p["agent"]], key=lambda p: priority.index(p["state"]))
+
+
+def find_agent(target, rows):
+    hits = [p for p in agents(rows) if target in (p["pane_id"], p["session"], p["agent"])]
+    if len(hits) != 1:
+        raise ValueError("Choose one active agent by pane ID (%N)")
+    return hits[0]
+
+
+def jump(row):
+    tm("switch-client", "-t", row["sid"])
+    tm("select-window", "-t", row["wid"])
+    tm("select-pane", "-t", row["pane_id"])
+
+
+def diff(path):
+    if not git(path, "rev-parse", "--show-toplevel"):
+        return "Outside a Git repository"
+    lines = [git(path, "--no-optional-locks", "status", "-sb")]
+    for label, opts in [("Staged", ["--cached"]), ("Unstaged", [])]:
+        result = git(path, "diff", "--no-ext-diff", "--no-textconv", *opts)
+        lines.extend(["", label, "\n".join(result.splitlines()[:120]) or "No changes"])
+    return "\n".join(lines)
+
+
+def switch_branch(root, branch, current):
+    if not root:
+        raise ValueError("Outside a Git repository")
+    others = [p["pane_id"] for p in agents(panes()) if p["root"] == root]
+    if others:
+        raise ValueError("Agent on this worktree: " + ", ".join(others) + ". Use New worktree.")
+    if git(root, "status", "--porcelain", check=True):
+        raise ValueError("Uncommitted changes. Use New worktree or commit first.")
+    if git(root, "rev-parse", "HEAD", check=True) != current:
+        raise ValueError("HEAD changed. Refresh first.")
+    git(root, "switch", "--", branch, check=True)
+
+
+def worktree(root, branch, base="HEAD"):
+    if not root or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_./-]*", branch):
+        raise ValueError("Choose a valid repository and branch name")
+    git(root, "check-ref-format", "--branch", branch, check=True)
+    dest = Path(root).parent / (Path(root).name + "-" + branch.replace("/", "-"))
+    if dest.exists():
+        raise ValueError("Destination already exists: " + str(dest))
+    git(root, "worktree", "add", "-b", branch, str(dest), base, check=True)
+    return dest
+
+
+def task_dir():
+    return STATE / "tasks" / server()
+
+
+def history(all_servers=False):
+    files = (STATE / "tasks").glob("*/*.json") if all_servers else task_dir().glob("*.json")
+    return sorted([v for f in files if (v := read(f))], key=lambda item: item["started"], reverse=True)
+
+
+def task_for(target):
+    if re.fullmatch(r"[a-f0-9]{12}", target):
+        for item in history(True):
+            if item["id"] == target:
+                return item
+    tasks = history()
+    hits = [item for item in tasks if target in (item["pane_id"], item["agent"], item["session"])]
+    if not hits or len({t["pane_id"] for t in hits}) != 1:
+        raise ValueError("Choose a task ID or an unambiguous pane")
+    return hits[0]
+
+
+def complete(item, result):
+    if not result.strip():
+        raise ValueError("Result cannot be empty")
+    if not re.fullmatch("[a-f0-9]{16}", item["server"]) or not re.fullmatch("[a-f0-9]{12}", item["id"]):
+        raise ValueError("Invalid task record")
+    path = STATE / "tasks" / item["server"] / (item["id"] + ".json")
+    if not path.exists() or read(path)["status"] != "assigned":
+        raise ValueError("Task already closed")
+    write(path, dict(item, result=result, status="done", finished=time.time()))
+
+
+def deliver(row, text, assign=False):
+    # Only submit to a verified idle foreground agent. No raw keys for approval prompts.
+    if not text.strip() or len(text) > 32000 or re.search(r"[\x00-\x08\x0b-\x1f\x7f]", text):
+        raise ValueError("Use plain text, up to 32000 characters")
+    pid = row["pane_id"]
+    fresh = find_agent(pid, panes())
+    if any(fresh[k] != row[k] for k in ("process", "agent", "cwd", "branch")):
+        raise ValueError("Agent or worktree changed")
+    if fresh["blocked"] or fresh["state"] != "idle":
+        raise ValueError("Open the agent pane first. It is not idle.")
+    if assign and fresh["shared"]:
+        raise ValueError("Shared worktree. Open a separate worktree first.")
+    item = None
+    if assign:
+        if any(t["pane_id"] == pid and t["status"] == "assigned" for t in history()):
+            raise ValueError("Complete the current task first")
+        key = uuid.uuid4().hex[:12]
+        item = {k: fresh[k] for k in ("pane_id", "agent", "session", "cwd", "branch")}
+        item.update(id=key, text=text, started=time.time(), status="assigned", server=server())
+        text += f"\n\nOn completion, report the result with: tmux-sessions finish {key} 'summary and checks'"
+        write(task_dir() / (key + ".json"), item)
+    try:
+        buf = "handoff-" + uuid.uuid4().hex
+        tm("load-buffer", "-b", buf, "-", data=text)
+        tm("paste-buffer", "-p", "-d", "-b", buf, "-t", pid)
+        time.sleep(0.15)
+        after = find_agent(pid, panes(False))
+        if (
+            after["process"] != row["process"]
+            or after["blocked"]
+            or after["agent"] != row["agent"]
+            or after["state"] != "idle"
+        ):
+            raise ValueError("Agent changed during paste")
+        tm("send-keys", "-t", pid, "Enter")
+    except (ValueError, OSError):
+        if item:
+            write(task_dir() / (key + ".json"), dict(item, status="failed"))
+        raise
+    return item

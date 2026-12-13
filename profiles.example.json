@@ -1,0 +1,13 @@
+{
+  "name": "Development",
+  "sessions": [
+    {
+      "name": "editor",
+      "windows": [
+        { "name": "code", "panes": ["~", "~"] },
+        { "name": "tests", "panes": ["~"] }
+      ]
+    },
+    { "name": "review", "cwd": "~" }
+  ]
+}

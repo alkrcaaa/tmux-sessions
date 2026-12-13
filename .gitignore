@@ -1,0 +1,18 @@
+# Local state and machine-specific configuration
+__pycache__/
+*.py[cod]
+.venv/
+.ruff_cache/
+.pytest_cache/
+.code-review-graph/
+*.local.md
+.env
+.env.*
+!.env.example
+/profiles/
+/layouts/
+/tasks/
+/sessions
+/projects
+/theme.json
+.DS_Store

@@ -7,6 +7,13 @@
 #   tmux-sessions.sh --count 7       # 7 unnamed sessions (0, 1, ...) in $HOME, topped up if some exist
 #   tmux-sessions.sh --split         # make every session two side-by-side panes
 #   tmux-sessions.sh --attach        # attach to the first session afterwards
+#   tmux-sessions.sh ui              # mouse dashboard inside tmux
+#   tmux-sessions.sh doctor          # check the installation
+#   tmux-sessions.sh open NAME [--attach] / save NAME / restore NAME [--attach]
+#   tmux-sessions.sh project DIR / worktree NEW-BRANCH [--attach]
+#   tmux-sessions.sh agents [--json] / assign TARGET --task FILE / send TARGET MESSAGE
+#   tmux-sessions.sh history / wait TARGET / result TARGET / finish TASK_ID SUMMARY
+#   tmux-sessions.sh theme NAME      # Catppuccin, Gruvbox, Nord, Tokyo Night
 #
 # Existing sessions are left untouched, so it is safe to run repeatedly.
 #
@@ -17,9 +24,19 @@
 #   scratch=~
 #
 # --count mode ignores names and the config file. Sessions start in $HOME
-# (override with TMUX_SESSIONS_DIR); with status.conf the tab shows the folder you
-# are in, so there is nothing to name.
+# (override with TMUX_SESSIONS_DIR). The Sessions tab lists pane folders.
 set -euo pipefail
+
+case "${1:-}" in
+    ui|doctor|open|save|restore|project|worktree|theme|agents|history|wait|result|finish|assign|send)
+        script=${BASH_SOURCE[0]}
+        while [[ -L $script ]]; do
+            link=$(readlink "$script")
+            [[ $link = /* ]] || link="$(dirname "$script")/$link"
+            script=$link
+        done
+        exec python3 -B "$(dirname "$script")/sessions.py" "$@" ;;
+esac
 
 split=0
 attach=0
@@ -47,6 +64,8 @@ first=""
 
 if [ -n "$count" ]; then
     [[ $count =~ ^[0-9]+$ ]] || { echo "--count needs a number, got: $count" >&2; exit 2; }
+    count=$((10#$count))
+    (( count > 0 )) || { echo "--count must be positive" >&2; exit 2; }
     dir="${TMUX_SESSIONS_DIR:-$HOME}"
     dir="${dir/#\~/$HOME}"
     [ -d "$dir" ] || { echo "not a directory: $dir" >&2; exit 1; }
@@ -94,12 +113,12 @@ else
         # tmux treats '.' and ':' in session names as target separators.
         name="${name//[.:]/_}"
 
-        [ -n "$first" ] || first="$name"
-
+        [ -n "$name" ] || { echo "missing session name" >&2; exit 2; }
         if [ ! -d "$dir" ]; then
             echo "skipped $name: not a directory: $dir" >&2
             continue
         fi
+        [ -n "$first" ] || first="$name"
         if tmux has-session -t "=$name" 2>/dev/null; then
             echo "session already exists: $name"
             continue
