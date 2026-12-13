@@ -177,6 +177,13 @@ terminal: drag to select (copied, stays highlighted), click to clear, middle cli
 paste, and a right-click menu that stays open (paste, copy word/line, split, zoom, kill,
 switch/new/rename session). Shift + drag still uses the terminal's own selection.
 
+In Codex, Claude, Qwen, Agy and OpenCode, drag to copy and right-click to
+split even with text selected. Node and Bun panes use the same bindings
+because some agents appear under their runtime name. For a different app
+that needs its own mouse handling, run `tmux set -p @terminal_mouse 0` in
+that pane. Use `1` to force terminal selection or `tmux set -pu @terminal_mouse`
+to restore automatic detection.
+
 ```
 source-file ~/tmux-sessions/mouse.conf
 ```

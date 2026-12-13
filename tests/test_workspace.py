@@ -237,6 +237,65 @@ class PrivateServer(unittest.TestCase):
         ):
             team.switch_branch(str(repo), "review", "main")
 
+    def test_agent_mouse_selection_and_split(self):
+        socket = str(self.base / "mouse")
+
+        def inner(*args):
+            return self.cmd("tmux", "-S", socket, *args)
+
+        def click(event):
+            self.tmux("send-keys", "-t", "seed:host", "-l", event)
+            time.sleep(0.15)
+
+        self.tmux(
+            "new-window",
+            "-d",
+            "-n",
+            "host",
+            "-t",
+            "seed:",
+            "env",
+            "-u",
+            "TMUX",
+            "TERM=xterm-256color",
+            "tmux",
+            "-S",
+            socket,
+            "-f",
+            "/dev/null",
+            "new-session",
+            "-s",
+            "inside",
+            r"printf '\033[?1002h\033[?1006hSAMPLE text\n'; exec sleep 40",
+        )
+        for _ in range(40):
+            if "SAMPLE" in self.tmux("capture-pane", "-pt", "seed:host"):
+                break
+            time.sleep(0.05)
+        self.addCleanup(inner, "kill-session", "-t", "=inside")
+        inner("source-file", str(ROOT / "mouse.conf"))
+        inner("set", "-s", "copy-command", 'cat > "$HOME/clipboard"')
+        inner("set", "-s", "set-clipboard", "off")
+        self.assertEqual(inner("display", "-p", "#{mouse_any_flag}"), "1")
+        rule = inner("show", "-gv", "@app_mouse")
+        for command in ("codex", "claude", "qwen", "agy", "opencode", "node", "bun"):
+            self.assertEqual(inner("display", "-p", rule.replace("#{pane_current_command}", command)), "0")
+        self.assertEqual(inner("display", "-p", rule.replace("#{pane_current_command}", "vim")), "1")
+        inner("set", "-p", "@terminal_mouse", "0")
+        self.assertEqual(inner("display", "-p", rule.replace("#{pane_current_command}", "node")), "1")
+        # Simulate an agent without launching a real model.
+        inner("set", "-p", "@terminal_mouse", "1")
+        click("\033[<0;1;1M\033[<32;6;1M\033[<0;6;1m")
+        self.assertEqual(inner("display", "-p", "#{pane_in_mode}"), "1")
+        self.assertIn("SAMPL", inner("show-buffer"))
+        self.assertIn("SAMPL", (self.base / "clipboard").read_text())
+        click("\033[<2;5;1M\033[<2;5;1m")
+        self.assertIn("Split right", self.tmux("capture-pane", "-pt", "seed:host"))
+        click("|")
+        self.assertEqual(inner("display", "-p", "#{window_panes}"), "2")
+        click("\033[<2;5;1M\033[<2;5;1m")
+        self.assertIn("Split down", self.tmux("capture-pane", "-pt", "seed:host"))
+
     def test_mouse_dashboard(self):
         self.tmux(
             "new-window",
