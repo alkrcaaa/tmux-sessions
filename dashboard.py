@@ -2,6 +2,7 @@
 
 import curses as c
 import os
+import re
 import shutil
 import textwrap
 import time
@@ -15,6 +16,8 @@ from team import CONFIG, STATE, THEMES, git, tm
 
 TABS = ("Sessions", "Agents", "Tasks", "Projects", "Layouts", "Git", "Tools")
 BG, PANEL, TEXT, MUTED, FOCUS, WORK, OK, WAIT = range(8)
+ACTIVE, BUTTON, SELECTED, REF = range(8, 12)
+TAB_COLORS = dict(zip(TABS, (FOCUS, OK, WORK, FOCUS, REF, REF, TEXT)))
 STATES = {
     "waiting": ("WAIT", WAIT),
     "working": ("RUN", WORK),
@@ -39,6 +42,31 @@ def fit(text, width):
         used += n
         out += char
     return out
+
+
+def preview_style(tab, diff, index, line):
+    if line.startswith("Shared worktree"):
+        return WAIT, True
+    if index == 0 and tab in ("Sessions", "Agents", "Git", "Projects"):
+        return FOCUS, True
+    if (index == 1 and tab in ("Sessions", "Agents")) or (index == 2 and tab == "Tasks"):
+        return REF, False
+    if diff or tab == "Projects":
+        if line.startswith("## "):
+            return REF, True
+        if line.startswith(("diff --git ", "--- ", "+++ ", "@@")):
+            return FOCUS, True
+        if line in ("Staged", "Unstaged") or line.startswith("index "):
+            return WORK, True
+        if line.startswith("+"):
+            return OK, False
+        if line.startswith("-"):
+            return WAIT, False
+        if re.match(r"^[ MADRCU?]{2} ", line) and line[:2].strip():
+            if "D" in line[:2] or "U" in line[:2]:
+                return WAIT, False
+            return (OK if line[1] == " " else WORK), False
+    return TEXT, False
 
 
 def since(start):
@@ -79,11 +107,22 @@ class Dashboard:
         c.set_escdelay(35)
         self.screen.timeout(1400)
         self.screen.keypad(True)
+        self.native = False
         if c.has_colors():
-            palette = THEMES[team.theme()]
+            name = team.theme()
+            palette = THEMES[name]
+            self.native = name == "Terminal"
+            if self.native:
+                try:
+                    c.use_default_colors()
+                except c.error:
+                    self.native = False
 
             def color(i):
-                if c.COLORS < 256:
+                if self.native:
+                    muted = 8 if c.COLORS >= 16 else -1
+                    return (-1, muted, -1, muted, c.COLOR_CYAN, c.COLOR_YELLOW, c.COLOR_GREEN, c.COLOR_RED)[i]
+                if c.COLORS < 256 or name == "Terminal":
                     return [0, 0, 7, 7, 6, 3, 2, 1][i]
                 r, g, b = [int(palette[i][j : j + 2], 16) for j in (0, 2, 4)]
                 levels = (0, 95, 135, 175, 215, 255)
@@ -97,9 +136,11 @@ class Dashboard:
 
             for i in range(8):
                 c.init_pair(i + 1, color(i), color(BG))
-            c.init_pair(9, color(BG), color(FOCUS))
-            c.init_pair(10, color(TEXT), color(PANEL))
-            c.init_pair(11, color(FOCUS), color(PANEL))
+            surface = color(BG if self.native else PANEL)
+            c.init_pair(ACTIVE + 1, color(FOCUS), color(BG))
+            c.init_pair(BUTTON + 1, color(TEXT), surface)
+            c.init_pair(SELECTED + 1, color(FOCUS), surface)
+            c.init_pair(REF + 1, c.COLOR_MAGENTA if self.native else color(WORK), color(BG))
             self.screen.bkgd(" ", c.color_pair(TEXT + 1))
 
     def refresh(self):
@@ -320,10 +361,12 @@ class Dashboard:
         self.hits = []
         self.divider, self.preview_top = w, h
 
-        def put(y, x, text, color=TEXT, width=None, bold=False):
+        def put(y, x, text, color=TEXT, width=None, bold=False, reverse=False):
             if y < 0 or x < 0 or y >= h or x >= w - 1:
                 return
-            attr = c.color_pair(color + 1) if c.has_colors() else (c.A_REVERSE if color == 8 else 0)
+            attr = c.color_pair(color + 1) if c.has_colors() else 0
+            if color == ACTIVE or reverse:
+                attr |= c.A_REVERSE
             try:
                 self.screen.addstr(
                     y,
@@ -336,7 +379,8 @@ class Dashboard:
 
         def button(y, x, label, action, active=False):
             s = " " + label + " "
-            put(y, x, s, 8 if active else 9, bold=active)
+            color = TAB_COLORS.get(label, FOCUS if label in ("Diff", "Log", "Screen", "Refresh") else BUTTON)
+            put(y, x, s, ACTIVE if active else color, bold=active)
             self.hits.append((y, x, y, x + len(s) - 1, action))
             return x + len(s) + 1
 
@@ -358,7 +402,8 @@ class Dashboard:
         button(y, 1, "Find", "Find")
         if self.query:
             button(y, 8, "Clear", "Clear")
-        put(y, 16 if self.query else 9, self.query or f"{len(self.items)} entries", MUTED, w - 28)
+        count = "1 entry" if len(self.items) == 1 else f"{len(self.items)} entries"
+        put(y, 16 if self.query else 9, self.query or count, MUTED, w - 28)
         button(y, w - 11, "Refresh", "Refresh")
         if w >= 82:
             x = min(56, max(34, int(w * 0.42))) + 2
@@ -389,19 +434,30 @@ class Dashboard:
         if self.idx >= self.offset + self.capacity:
             self.offset = self.idx - self.capacity + 1
         for i, item in enumerate(self.items[self.offset : self.offset + self.capacity]):
-            _key, title, sub, state, _ = item
+            _key, title, sub, state, data = item
             pos = start + 2 * i
             selected = i + self.offset == self.idx
             if selected:
                 for line in (pos, pos + 1):
-                    put(line, 1, " " * (self.divider - 3), 9)
+                    put(line, 1, " " * (self.divider - 3), BUTTON)
             tag, color = STATES.get(state, ("", MUTED))
-            if self.tab == "Git" and state:
-                tag = "HEAD"
+            title_color = SELECTED if selected else TEXT
+            if self.tab == "Git":
+                title_color = OK if state else REF
+                tag = "HEAD" if state else ""
+            elif self.tab == "Projects":
+                title_color = FOCUS
             put(pos, 1, "▸" if selected else " ", FOCUS)
-            put(pos, 3, title, 10 if selected else TEXT, self.divider - 13 if tag else self.divider - 6, True)
+            width = self.divider - (13 if tag else 6)
+            put(pos, 3, title, title_color, width, bold=True, reverse=selected and self.native)
             put(pos, self.divider - 9, tag, color, 7, True)
             put(pos + 1, 3, sub, MUTED, self.divider - 6)
+            if self.tab in ("Sessions", "Agents") and data["branch"]:
+                suffix = f"{data['branch']} {data['git']}"
+                if sub.endswith("  " + suffix):
+                    prefix = sub[:-len(suffix)]
+                    offset = sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in prefix)
+                    put(pos + 1, 3 + offset, suffix, REF, self.divider - 6 - offset)
             self.hits.append((pos, 1, pos + 1, self.divider - 2, i + self.offset))
         if not self.items:
             put(start, 2, "Nothing here yet", MUTED)
@@ -412,21 +468,26 @@ class Dashboard:
             for line in range(start, end):
                 put(line, self.divider, "│", PANEL)
         lines = []
-        for line in self.preview.expandtabs(4).splitlines():
-            lines.extend(textwrap.wrap(line, max(10, w - px - 2), replace_whitespace=False) or [""])
-        self.scroll = min(self.scroll, max(0, len(lines) - (end - py)))
-        for n, line in enumerate(lines[self.scroll : self.scroll + max(0, end - py)]):
-            color = (
-                WAIT if line.startswith(("Shared worktree", "-")) else OK if line.startswith("+") else TEXT
-            )
+        for index, line in enumerate(self.preview.expandtabs(4).splitlines()):
+            color, bold = preview_style(self.tab, self.preview_diff, index, line)
             if (
                 self.tab == "Tools"
                 and self.selected()
                 and self.selected()[0].startswith("theme ")
-                and n in (4, 5, 6)
+                and index in (4, 5, 6)
             ):
-                color = (WAIT, WORK, OK)[n - 4]
-            put(py + n, px, line, color)
+                color = (WAIT, WORK, OK)[index - 4]
+            parts = textwrap.wrap(line, max(10, w - px - 2), replace_whitespace=False) or [""]
+            lines.extend((part, color, bold) for part in parts)
+        self.scroll = min(self.scroll, max(0, len(lines) - (end - py)))
+        for n, (line, color, bold) in enumerate(lines[self.scroll : self.scroll + max(0, end - py)]):
+            put(py + n, px, line, color, bold=bold)
+            if self.tab == "Git" and not self.preview_diff:
+                commit = re.match(r"^([0-9a-f]{7,40})\b( \([^)]*\)?)?", line)
+                if commit:
+                    put(py + n, px, commit[1], WORK, bold=True)
+                    if commit[2]:
+                        put(py + n, px + len(commit[1]), commit[2], REF)
         for i, row in enumerate(action_rows):
             x = 1
             for action in row:

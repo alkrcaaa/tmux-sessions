@@ -13,11 +13,28 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+import dashboard
 import team
 import workspace
 
 
 class State(unittest.TestCase):
+    def test_git_preview_colors(self):
+        for text, expected in (
+            ("+added", dashboard.OK),
+            ("-removed", dashboard.WAIT),
+            ("+++ b/test.py", dashboard.FOCUS),
+            ("@@ -1 +2 @@", dashboard.FOCUS),
+            ("## main...origin/main", dashboard.REF),
+            (" M file", dashboard.WORK),
+            ("A  added", dashboard.OK),
+            (" D deleted", dashboard.WAIT),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(dashboard.preview_style("Git", True, 3, text)[0], expected)
+        self.assertEqual(dashboard.preview_style("Projects", False, 2, "## dev")[0], dashboard.REF)
+        self.assertEqual(dashboard.preview_style("Agents", False, 4, "- a note")[0], dashboard.TEXT)
+
     def test_portable_project_roots(self):
         with tempfile.TemporaryDirectory() as folder:
             cfg = Path(folder)
@@ -269,7 +286,13 @@ class PrivateServer(unittest.TestCase):
     def test_theme_and_status(self):
         self.tmux("source-file", str(ROOT / "status.conf"))
         time.sleep(0.15)
+        self.cli("theme")
+        self.assertEqual(self.tmux("show", "-gv", "status-style"), "bg=default,fg=default")
+        self.assertEqual(self.tmux("show", "-gv", "@accent"), "cyan")
         self.cli("theme", "Nord")
+        self.cli("theme")
         self.assertIn("2e3440", self.tmux("show", "-gv", "status-style"))
+        self.cli("theme", "Terminal")
+        self.assertEqual(self.tmux("show", "-gv", "popup-style"), "bg=default,fg=default")
         self.assertEqual(self.tmux("show", "-gv", "mouse"), "on")
         self.assertIn("Workspace", self.tmux("list-keys", "-T", "root", "MouseDown1Status"))

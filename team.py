@@ -36,6 +36,7 @@ FIELDS = [
 ]
 THEMES = {
     # background, panel, text, muted, focus, working, idle, waiting
+    "Terminal": ("default", "colour8", "default", "colour8", "cyan", "yellow", "green", "red"),
     "Catppuccin": ("1e1e2e", "313244", "cdd6f4", "a6adc8", "89b4fa", "f9e2af", "a6e3a1", "f38ba8"),
     "Gruvbox": ("282828", "3c3836", "ebdbb2", "bdae93", "83a598", "fabd2f", "b8bb26", "fb4934"),
     "Nord": ("2e3440", "434c5e", "eceff4", "d8dee9", "88c0d0", "ebcb8b", "a3be8c", "bf616a"),
@@ -74,7 +75,7 @@ def read(path, default=None):
 
 def theme():
     name = read(CONFIG / "theme.json")
-    return name if name in THEMES else "Catppuccin"
+    return name if name in THEMES else "Terminal"
 
 
 def server():

@@ -14,6 +14,10 @@ import workspace
 from team import CONFIG, STATE, THEMES, agents, find_agent, panes, read, tm, write
 
 
+def tmux_colors(name):
+    return THEMES[name] if name == "Terminal" else tuple("#" + value for value in THEMES[name])
+
+
 def badge(rows):
     waiting = [r for r in rows if r["state"] == "waiting"]
     names = {r["pane_id"]: r["session"] for r in waiting}
@@ -40,7 +44,7 @@ def badge(rows):
                 ]
             if cmd:
                 subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    colors = THEMES[team.theme()]
+    colors = tmux_colors(team.theme())
     out = []
     for state, label, color in [
         ("waiting", "WAIT", 7),
@@ -55,12 +59,13 @@ def badge(rows):
                 text = (
                     "WAIT " + waiting[0]["session"][:12].replace("#", "##") + (f" +{n - 1}" if n > 1 else "")
                 )
-            out.append(f"#[fg=#{colors[color]},bold]{text}#[default]")
+            out.append(f"#[fg={colors[color]},bold]{text}#[default]")
     return " ".join(out)
 
 
 def apply_theme(name):
-    bg, panel, fg, muted, focus, _work, idle, wait = ["#" + c for c in THEMES[name]]
+    bg, panel, fg, muted, focus, _work, idle, wait = tmux_colors(name)
+    active = f"fg={focus},reverse,bold" if name == "Terminal" else f"fg={bg},bg={focus},bold"
     for option, value in {
         "status-style": f"bg={bg},fg={fg}",
         "popup-style": f"bg={bg},fg={fg}",
@@ -68,8 +73,8 @@ def apply_theme(name):
         "window-status-bell-style": f"fg={bg},bg={wait},bold",
         "pane-border-style": f"fg={panel}",
         "pane-active-border-style": f"fg={focus}",
-        "status-left": f"#[fg={bg},bg={focus},bold] ☰ #S #[default] ",
-        "window-status-current-format": f"#[fg={bg},bg={focus},bold] #I:#W #[default]",
+        "status-left": f"#[{active}] ☰ #S #[default] ",
+        "window-status-current-format": f"#[{active}] #I:#W #[default]",
         "@accent": focus,
         "@dim": muted,
         "@git": idle,

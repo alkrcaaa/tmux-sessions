@@ -13,7 +13,7 @@
 #   tmux-sessions.sh project DIR / worktree NEW-BRANCH [--attach]
 #   tmux-sessions.sh agents [--json] / assign TARGET --task FILE / send TARGET MESSAGE
 #   tmux-sessions.sh history / wait TARGET / result TARGET / finish TASK_ID SUMMARY
-#   tmux-sessions.sh theme NAME      # Catppuccin, Gruvbox, Nord, Tokyo Night
+#   tmux-sessions.sh theme NAME      # Terminal (default), Catppuccin, Gruvbox, Nord, Tokyo Night
 #
 # Existing sessions are left untouched, so it is safe to run repeatedly.
 #

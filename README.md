@@ -81,7 +81,7 @@ filter the current tab. **Close** leaves all panes running.
 | Projects | Open a folder in a dedicated session or return to an existing one. |
 | Layouts | Save all sessions, restore missing ones or load a profile. |
 | Git | Inspect commits, switch clean branches or create an isolated worktree in a sibling directory. |
-| Tools | Search actions, run Doctor, launch installed agents, or choose Catppuccin, Gruvbox, Nord or Tokyo Night. |
+| Tools | Search actions, run Doctor, launch installed agents, or choose Terminal, Catppuccin, Gruvbox, Nord or Tokyo Night. |
 
 Keyboard alternatives include prefix + b (Sessions), a (Agents), g (Git), Tab (next
 waiting or idle agent) and f (float a pane on tmux 3.8+). In the dashboard use
@@ -116,7 +116,8 @@ tmux-sessions save Friday
 tmux-sessions restore Friday --attach
 tmux-sessions project "$PWD" --attach
 tmux-sessions worktree feature/test --attach
-tmux-sessions theme "Tokyo Night"
+tmux-sessions theme Terminal       # follow the current terminal's ANSI palette (default)
+tmux-sessions theme "Tokyo Night"   # save a fixed palette instead
 ```
 
 Snapshots retain window names, pane directories, split layouts and active panes.
