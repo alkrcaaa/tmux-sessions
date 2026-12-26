@@ -294,6 +294,18 @@ def complete(item, result):
     write(path, dict(item, result=result, status="done", finished=time.time()))
 
 
+def typed(line, cursor):
+    """Text between the input prompt and the cursor. Placeholders sit after the cursor."""
+    prompt = re.match(r"\s*[>❯›]\s+", line)
+    return line[prompt.end() : cursor].strip() if prompt else ""
+
+
+def draft(pid):
+    x, y = map(int, tm("display-message", "-p", "-t", pid, "#{cursor_x} #{cursor_y}").split())
+    lines = capture(pid).splitlines()
+    return typed(lines[y], x) if y < len(lines) else ""
+
+
 def needs_answer(task):
     """True when the task's agent sits at an approval prompt on this tmux server."""
     if task["server"] != server():
@@ -350,6 +362,8 @@ def deliver(row, text, assign=False):
         raise ValueError(f"{pid} is in tmux copy mode. Leave it first.")
     if fresh["state"] not in (("idle",) if assign else ("idle", "working")):
         raise ValueError(f"{pid} is {fresh['state']}, not idle.")
+    if draft(pid):
+        raise ValueError(f"{pid} has unsent text in its input line. Send or clear it there first.")
     item = None
     if assign:
         for t in history():

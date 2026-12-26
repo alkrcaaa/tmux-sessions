@@ -100,7 +100,11 @@ class State(unittest.TestCase):
     def test_message_reaches_working_agent_but_not_a_prompt(self):
         row = dict.fromkeys(("session", "branch", "cwd", "process"), "x")
         row.update(pane_id="%7", agent="agy", blocked=False, shared=["%8"], state="working")
-        with patch.object(team, "panes", return_value=[row]), patch.object(team, "tm") as tm:
+        with (
+            patch.object(team, "panes", return_value=[row]),
+            patch.object(team, "draft", return_value=""),
+            patch.object(team, "tm") as tm,
+        ):
             self.assertIsNone(team.deliver(row, "hello"))
             self.assertEqual(tm.call_args.args, ("send-keys", "-t", "%7", "Enter"))
         with (
@@ -110,6 +114,12 @@ class State(unittest.TestCase):
         ):
             team.deliver(row, "hello")
         tm.assert_not_called()
+
+    def test_unsent_text(self):
+        self.assertEqual(team.typed("  >   Type your message or @path/to/file", 4), "")
+        self.assertEqual(team.typed('❯\xa0Try "write a test"', 2), "")
+        self.assertEqual(team.typed("  > yarim yazi", 14), "yarim yazi")
+        self.assertEqual(team.typed("plain output", 5), "")
 
     def test_launch_keeps_approvals_on(self):
         flags = str(team.LAUNCH)

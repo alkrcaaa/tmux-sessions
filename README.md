@@ -153,8 +153,9 @@ CLI, use Finish. Any process running as the same user can record a result.
 
 The detector recognizes Claude, Codex, Qwen, Agy, Gemini, Aider and OpenCode. It
 checks foreground processes and estimates WAIT, RUN or IDLE from the last 15 nonempty
-lines and title. These estimates can be wrong. Check the preview for unsent input
-before dispatch. Assign requires an idle agent. If other agents have the same Git
+lines and title. These estimates can be wrong. Assign and send refuse when the
+cursor line holds unsent text. A multi-line draft can go unnoticed. Assign requires
+an idle agent. If other agents have the same Git
 worktree open, the task tells the recipient to stay within its named files and leave
 branches, stashes and commits alone. Open a worktree when two agents must edit the same
 files. Reply sends plain text to an idle or working agent. Approval always happens in the target pane.
