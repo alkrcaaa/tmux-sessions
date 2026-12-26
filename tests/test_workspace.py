@@ -55,6 +55,11 @@ class State(unittest.TestCase):
         self.assertEqual(team.state_of("Allow execution", ""), "waiting")
         self.assertEqual(team.state_of("ESC to interrupt", ""), "working")
         self.assertEqual(team.state_of("Ready", ""), "idle")
+        self.assertEqual(
+            team.state_of("Do you trust it?\n> Yes, I trust this folder\n  No, exit", ""), "waiting"
+        )
+        self.assertEqual(team.state_of("  .  Initializing...", ""), "working")
+        self.assertEqual(team.state_of("> 1. Sign in\n  Press enter to continue", ""), "waiting")
         self.assertEqual(team.state_of("", ""), "unknown")
 
     def test_safe_targets(self):
@@ -71,7 +76,7 @@ class State(unittest.TestCase):
         }
         self.assertEqual(team.resources(table, "1", "node"), ("qwen", "2", 3, 3))
 
-    def test_refuse_stale_or_shared(self):
+    def test_refuse_stale(self):
         row = {
             "pane_id": "%7",
             "session": "x",
@@ -83,7 +88,7 @@ class State(unittest.TestCase):
             "blocked": False,
             "shared": [],
         }
-        for change in [{"process": "3"}, {"state": "waiting"}, {"shared": ["%8"]}, {"blocked": True}]:
+        for change in [{"process": "3"}, {"state": "waiting"}, {"state": "working"}, {"blocked": True}]:
             with (
                 patch.object(team, "panes", return_value=[{**row, **change}]),
                 patch.object(team, "tm") as tm,
@@ -91,6 +96,24 @@ class State(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     team.deliver(row, "task", True)
                 tm.assert_not_called()
+
+    def test_message_reaches_working_agent_but_not_a_prompt(self):
+        row = dict.fromkeys(("session", "branch", "cwd", "process"), "x")
+        row.update(pane_id="%7", agent="agy", blocked=False, shared=["%8"], state="working")
+        with patch.object(team, "panes", return_value=[row]), patch.object(team, "tm") as tm:
+            self.assertIsNone(team.deliver(row, "hello"))
+            self.assertEqual(tm.call_args.args, ("send-keys", "-t", "%7", "Enter"))
+        with (
+            patch.object(team, "panes", return_value=[{**row, "state": "waiting"}]),
+            patch.object(team, "tm") as tm,
+            self.assertRaisesRegex(ValueError, "waiting"),
+        ):
+            team.deliver(row, "hello")
+        tm.assert_not_called()
+
+    def test_launch_keeps_approvals_on(self):
+        flags = str(team.LAUNCH)
+        self.assertNotRegex(flags, "yolo|dangerous|bypass|skip")
 
 
 class PrivateServer(unittest.TestCase):
@@ -203,6 +226,38 @@ class PrivateServer(unittest.TestCase):
         self.assertEqual(self.cli("result", key), "All checks passed")
         self.assertIn("done", self.cli("history"))
         self.assertIsNone(json.loads(self.cli("agents", "--json"))[0]["task_id"])
+
+    def test_launch_and_assign_in_a_shared_tree(self):
+        repo = self.base / "repo"
+        self.cmd("git", "init", "-q", "-b", "main", str(repo))
+        fakes = self.base / "fakes"
+        fakes.mkdir()
+        fake = fakes / "qwen"
+        fake.write_text(
+            f"#!{sys.executable}\nimport sys\nprint('ready', flush=True)\n"
+            "for line in sys.stdin: print(line, flush=True)\n"
+        )
+        fake.chmod(0o755)
+        self.env["PATH"] = f"{fakes}:{self.env['PATH']}"
+        first = self.cli("launch", "qwen", "--cwd", str(repo))
+        second = self.cli("launch", "qwen", "--cwd", str(repo), "--session", "seed")
+        task = self.base / "task.md"
+        task.write_text("Edit file A")
+        self.cli("assign", second, "--task", str(task))
+        screen = self.tmux("capture-pane", "-p", "-J", "-t", second)
+        self.assertIn(f"working tree open ({first})", screen)
+        again = self.cmd(str(ROOT / "tmux-sessions.sh"), "assign", second, "--task", str(task), check=False)
+        self.assertEqual(again, "")
+        self.assertEqual(self.tmux("display-message", "-p", "-t", "seed", "#{pane_id}"), second)
+        # The agent stops at a prompt: wait must say so well before its timeout.
+        self.tmux("send-keys", "-t", second, "1. Yes, run command", "Enter")
+        started = time.monotonic()
+        self.cli("wait", second, "--timeout", "30", check=False)
+        self.assertLess(time.monotonic() - started, 9)
+        # A restarted agent gets new work although the old task never finished.
+        self.tmux("respawn-pane", "-k", "-t", second, str(fake))
+        time.sleep(0.5)
+        self.assertTrue(self.cli("assign", second, "--task", str(task)))
 
     def test_git_and_worktree(self):
         repo = self.base / "my repo"

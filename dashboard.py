@@ -618,8 +618,6 @@ class Dashboard:
                 self.stop = True
                 return
             if action in ("Assign", "Reply"):
-                if action == "Assign" and data["shared"]:
-                    raise ValueError("Shared worktree. Choose New worktree before assigning.")
                 text = self.prompt(action + " to " + title)
                 if text:
 

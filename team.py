@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -16,13 +17,24 @@ HOME = Path.home()
 CONFIG = Path(os.getenv("XDG_CONFIG_HOME") or HOME / ".config") / "tmux-sessions"
 STATE = Path(os.getenv("XDG_STATE_HOME") or HOME / ".local/state") / "tmux-sessions"
 AGENTS = {"codex", "claude", "qwen", "agy", "gemini", "opencode", "aider"}
+# Start each CLI in its own guarded auto mode. Never add flags that turn approvals off.
+LAUNCH = {
+    "agy": ["agy", "--mode", "auto"],
+    "claude": ["claude"],
+    "codex": ["codex"],
+    "opencode": ["opencode"],
+    "qwen": ["qwen", "--approval-mode", "auto"],
+}
 WAIT = re.compile(
     r"waiting for user confirmation|allow execution|^\s*[❯›>]?\s*1\. (yes|allow)\b|"
     r"enter to select|do you want to (proceed|make|create|allow)|"
+    r"^\s*[❯›>]?\s*(1\. )?yes, i trust\b|enter (to )?confirm\b|press enter to continue|"
     r"would you like to run|[\[(]y/n[\])]|action required",
     re.IGNORECASE | re.MULTILINE,
 )
-WORK = re.compile(r"esc to (interrupt|cancel|stop)|ctrl.c to interrupt", re.IGNORECASE)
+WORK = re.compile(
+    r"esc to (interrupt|cancel|stop)|ctrl.c to interrupt|^\W*initializing\.\.\.", re.IGNORECASE | re.MULTILINE
+)
 FIELDS = [
     "session_id",
     "session_name",
@@ -282,26 +294,80 @@ def complete(item, result):
     write(path, dict(item, result=result, status="done", finished=time.time()))
 
 
+def needs_answer(task):
+    """True when the task's agent sits at an approval prompt on this tmux server."""
+    if task["server"] != server():
+        return False
+    row = next((p for p in panes(False) if p["pane_id"] == task["pane_id"]), None)
+    return bool(row and row["agent"] and row["state"] == "waiting")
+
+
+def launch(agent, cwd=None, session=None, timeout=60):
+    """Open an agent in a new window and return its pane ID once it accepts input."""
+    if agent not in LAUNCH:
+        raise ValueError("Choose " + ", ".join(LAUNCH))
+    if not shutil.which(agent):
+        raise ValueError(agent + " is not on PATH")
+    path = Path(cwd or os.getcwd()).expanduser().resolve()
+    if not path.is_dir():
+        raise ValueError("Folder not found: " + str(path))
+    if session:
+        target = "=" + session + ":"
+    else:
+        target = tm("display-message", "-p", "-t", os.getenv("TMUX_PANE", ""), "#{session_id}") + ":"
+    # The tmux server can have an older PATH than the caller (nvm, ~/.local/bin).
+    opts = ["-P", "-F", "#{pane_id}", "-n", agent, "-c", str(path), "-e", "PATH=" + os.environ["PATH"]]
+    if not session:
+        opts.append("-d")  # stay on the caller's window; a named session opens on its new agent
+    pid = tm("new-window", *opts, "-t", target, shlex.join(LAUNCH[agent]))
+    until = time.monotonic() + timeout
+    ready = 0
+    while time.monotonic() < until:
+        time.sleep(1)
+        rows = panes(False)
+        if not any(p["pane_id"] == pid for p in rows):
+            raise ValueError(agent + " exited at startup")
+        row = next((p for p in agents(rows) if p["pane_id"] == pid), None)
+        if row and row["state"] == "waiting":
+            raise ValueError(f"{agent} opened in {pid} and asks a question. Answer it there.")
+        # A splash screen also looks idle, so want three quiet reads in a row.
+        ready = ready + 1 if row and row["state"] == "idle" else 0
+        if ready == 3:
+            return pid
+    raise ValueError(f"{agent} opened in {pid} but is not ready yet. Check that pane.")
+
+
 def deliver(row, text, assign=False):
-    # Only submit to a verified idle foreground agent. No raw keys for approval prompts.
+    # Assign needs an idle agent. A message may also reach a working one, whose CLI takes it as
+    # follow-up input. Never submit into an approval prompt: Enter would answer it.
     if not text.strip() or len(text) > 32000 or re.search(r"[\x00-\x08\x0b-\x1f\x7f]", text):
         raise ValueError("Use plain text, up to 32000 characters")
     pid = row["pane_id"]
     fresh = find_agent(pid, panes())
     if any(fresh[k] != row[k] for k in ("process", "agent", "cwd", "branch")):
         raise ValueError("Agent or worktree changed")
-    if fresh["blocked"] or fresh["state"] != "idle":
-        raise ValueError("Open the agent pane first. It is not idle.")
-    if assign and fresh["shared"]:
-        raise ValueError("Shared worktree. Open a separate worktree first.")
+    if fresh["blocked"]:
+        raise ValueError(f"{pid} is in tmux copy mode. Leave it first.")
+    if fresh["state"] not in (("idle",) if assign else ("idle", "working")):
+        raise ValueError(f"{pid} is {fresh['state']}, not idle.")
     item = None
     if assign:
-        if any(t["pane_id"] == pid and t["status"] == "assigned" for t in history()):
-            raise ValueError("Complete the current task first")
+        for t in history():
+            # A task whose agent has since exited no longer holds the pane.
+            same = t.get("process", fresh["process"]) == fresh["process"]
+            if t["pane_id"] == pid and t["status"] == "assigned" and same:
+                raise ValueError(f"{pid} still has task {t['id']} open. Wait for it or finish it first.")
         key = uuid.uuid4().hex[:12]
-        item = {k: fresh[k] for k in ("pane_id", "agent", "session", "cwd", "branch")}
+        item = {k: fresh[k] for k in ("pane_id", "agent", "session", "cwd", "branch", "process")}
         item.update(id=key, text=text, started=time.time(), status="assigned", server=server())
-        text += f"\n\nOn completion, report the result with: tmux-sessions finish {key} 'summary and checks'"
+        if fresh["shared"]:
+            text += (
+                f"\n\nOther agents have this working tree open ({', '.join(fresh['shared'])}). Change only the "
+                "files this task names. Do not switch branches, stash, reset, clean or commit."
+            )
+        # Agy runs commands with a PATH that lacks ~/.local/bin.
+        cli = shlex.quote(shutil.which("tmux-sessions") or str(Path(__file__).with_name("tmux-sessions.sh")))
+        text += f"\n\nOn completion, report the result with: {cli} finish {key} 'summary and checks'"
         write(task_dir() / (key + ".json"), item)
     try:
         buf = "handoff-" + uuid.uuid4().hex
@@ -313,7 +379,7 @@ def deliver(row, text, assign=False):
             after["process"] != row["process"]
             or after["blocked"]
             or after["agent"] != row["agent"]
-            or after["state"] != "idle"
+            or after["state"] not in ("idle", "working")
         ):
             raise ValueError("Agent changed during paste")
         tm("send-keys", "-t", pid, "Enter")

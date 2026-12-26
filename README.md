@@ -132,12 +132,18 @@ Switching is blocked on dirty trees or when a detected agent is using the same t
 
 ```sh
 tmux-sessions agents --json
+tmux-sessions launch agy --cwd ~/code/api
 tmux-sessions assign %4 --task task.md
 tmux-sessions send %5 "Please review the last commit"
 tmux-sessions history
 tmux-sessions wait %4 --timeout 600
 tmux-sessions result %4
 ```
+
+Launch opens an agent in a new window of the current session, or of `--session NAME`,
+waits until it accepts input and prints its pane ID. Agy and Qwen start in their own
+`auto` approval mode. Launch never passes a flag that turns approvals off. Wait returns
+early when the agent sits at an approval prompt.
 
 Use the current pane ID or a unique agent or session name. Assign returns a task ID
 and asks the recipient to call `tmux-sessions finish TASK_ID "summary and checks"`.
@@ -148,8 +154,10 @@ CLI, use Finish. Any process running as the same user can record a result.
 The detector recognizes Claude, Codex, Qwen, Agy, Gemini, Aider and OpenCode. It
 checks foreground processes and estimates WAIT, RUN or IDLE from the last 15 nonempty
 lines and title. These estimates can be wrong. Check the preview for unsent input
-before dispatch. Assign requires an idle agent without another detected agent on the
-same Git worktree. Reply sends plain text. Approval always happens in the target pane.
+before dispatch. Assign requires an idle agent. If other agents have the same Git
+worktree open, the task tells the recipient to stay within its named files and leave
+branches, stashes and commits alone. Open a worktree when two agents must edit the same
+files. Reply sends plain text to an idle or working agent. Approval always happens in the target pane.
 The legacy --approve option only navigates to a waiting agent. Blind approval keys
 have been removed. Desktop notifications use notify-send or osascript. Set
 TMUX_SESSIONS_QUIET=1 in the tmux server environment to silence them.

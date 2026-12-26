@@ -12,6 +12,7 @@
 #   tmux-sessions.sh open NAME [--attach] / save NAME / restore NAME [--attach]
 #   tmux-sessions.sh project DIR / worktree NEW-BRANCH [--attach]
 #   tmux-sessions.sh agents [--json] / assign TARGET --task FILE / send TARGET MESSAGE
+#   tmux-sessions.sh launch agy|claude|codex|opencode|qwen [--cwd DIR] [--session NAME]
 #   tmux-sessions.sh history / wait TARGET / result TARGET / finish TASK_ID SUMMARY
 #   tmux-sessions.sh theme NAME      # Terminal (default), Catppuccin, Gruvbox, Nord, Tokyo Night
 #
@@ -28,7 +29,7 @@
 set -euo pipefail
 
 case "${1:-}" in
-    ui|doctor|open|save|restore|project|worktree|theme|agents|history|wait|result|finish|assign|send)
+    ui|doctor|open|save|restore|project|worktree|theme|agents|history|wait|result|finish|assign|send|launch)
         script=${BASH_SOURCE[0]}
         while [[ -L $script ]]; do
             link=$(readlink "$script")

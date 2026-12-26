@@ -138,6 +138,13 @@ def main(argv):
         item = team.deliver(find_agent(options.target, panes()), text, cmd == "assign")
         if item:
             print(item["id"])
+    elif cmd == "launch":
+        parser = argparse.ArgumentParser(prog="tmux-sessions launch")
+        parser.add_argument("agent", choices=sorted(team.LAUNCH))
+        parser.add_argument("--cwd")
+        parser.add_argument("--session", help="existing session (default: the current one)")
+        opts = parser.parse_args(args)
+        print(team.launch(opts.agent, opts.cwd, opts.session))
     elif cmd == "finish":
         if len(args) < 2:
             raise ValueError("finish TASK_ID 'summary and checks'")
@@ -152,10 +159,14 @@ def main(argv):
         opts = parser.parse_args(args)
         task = team.task_for(opts.task)
         until = time.monotonic() + opts.timeout
+        asking = 0
         while cmd == "wait" and task["status"] == "assigned":
             if time.monotonic() >= until:
                 raise ValueError("Timed out. Task still open.")
             time.sleep(1)
+            asking = asking + 1 if team.needs_answer(task) else 0
+            if asking == 5:
+                raise ValueError(f"{task['pane_id']} asks for an approval. Answer it there, then wait again.")
             task = team.task_for(task["id"])
         print(task.get("result", task["status"]))
         if task["status"] != "done":
