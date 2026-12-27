@@ -62,6 +62,7 @@ class State(unittest.TestCase):
         self.assertEqual(team.state_of("> 1. Sign in\n  Press enter to continue", ""), "waiting")
         menu = "Switch model\n> Wait until quota resets 2:04 PM\nKeyboard: ↑/↓ Navigate  enter Select  esc Close"
         self.assertEqual(team.state_of(menu, ""), "waiting")
+        self.assertEqual(team.state_of("Select Model\n› 1. A\n  enter select · esc back", ""), "waiting")
         self.assertEqual(team.state_of("", ""), "unknown")
 
     def test_safe_targets(self):
@@ -122,6 +123,19 @@ class State(unittest.TestCase):
         self.assertEqual(team.typed('❯\xa0Try "write a test"', 2), "")
         self.assertEqual(team.typed("  > yarim yazi", 14), "yarim yazi")
         self.assertEqual(team.typed("plain output", 5), "")
+        self.assertEqual(team.typed("  * yarim", 9), "yarim")
+
+    def test_draft_when_the_cursor_is_parked_below_the_box(self):
+        rule = "  " + "─" * 40
+        for text, want in (
+            ("  * s \u200b", "s"),
+            ("  *   Type your message or @path/to/file", ""),
+            ("  > ilk\n    ikinci", "ilk\n    ikinci"),
+        ):
+            screen = f"output\n{rule}\n{text}\n{rule} YOLO mode\n  Enter to steer"
+            below = len(screen.splitlines()) - 1
+            with patch.object(team, "capture", return_value=screen), patch.object(team, "tm", return_value=f"5 {below}"):
+                self.assertEqual(team.draft("%1"), want)
 
     def test_launch_keeps_approvals_on(self):
         flags = str(team.LAUNCH)

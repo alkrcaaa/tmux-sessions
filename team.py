@@ -27,7 +27,7 @@ LAUNCH = {
 }
 WAIT = re.compile(
     r"waiting for user confirmation|allow execution|^\s*[❯›>]?\s*1\. (yes|allow)\b|"
-    r"enter to select|enter select +esc close|do you want to (proceed|make|create|allow)|"
+    r"enter (to )?(select|save)\b|do you want to (proceed|make|create|allow)|"
     r"^\s*[❯›>]?\s*(1\. )?yes, i trust\b|enter (to )?confirm\b|press enter to continue|"
     r"would you like to run|[\[(]y/n[\])]|action required",
     re.IGNORECASE | re.MULTILINE,
@@ -35,6 +35,8 @@ WAIT = re.compile(
 WORK = re.compile(
     r"esc to (interrupt|cancel|stop)|ctrl.c to interrupt|^\W*initializing\.\.\.", re.IGNORECASE | re.MULTILINE
 )
+# The prompt sign of an input line. Qwen shows "*" in YOLO mode.
+INPUT = re.compile(r"\s*[>❯›*]\s+")
 FIELDS = [
     "session_id",
     "session_name",
@@ -296,14 +298,27 @@ def complete(item, result):
 
 def typed(line, cursor):
     """Text between the input prompt and the cursor. Placeholders sit after the cursor."""
-    prompt = re.match(r"\s*[>❯›]\s+", line)
+    prompt = INPUT.match(line)
     return line[prompt.end() : cursor].strip() if prompt else ""
+
+
+def boxed(lines):
+    """Text in the input box, for when the cursor is elsewhere: Qwen hides it and parks it below the box."""
+    rules = [i for i, line in enumerate(lines) if re.match(r"\s*─{20,}", line)][-2:]
+    box = lines[rules[0] + 1 : rules[1]] if len(rules) == 2 else []
+    prompt = INPUT.match(box[0] + " ") if box else None
+    if not prompt:
+        return ""
+    text = "\n".join([box[0][prompt.end() :], *box[1:]]).strip(" \n\xa0\u200b")
+    return "" if text.startswith("Type your message") else text
 
 
 def draft(pid):
     x, y = map(int, tm("display-message", "-p", "-t", pid, "#{cursor_x} #{cursor_y}").split())
     lines = capture(pid).splitlines()
-    return typed(lines[y], x) if y < len(lines) else ""
+    if y < len(lines) and INPUT.match(lines[y] + " "):
+        return typed(lines[y], x)
+    return boxed(lines)
 
 
 def needs_answer(task):

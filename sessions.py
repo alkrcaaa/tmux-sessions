@@ -141,9 +141,13 @@ def main(argv):
         group = parser.add_mutually_exclusive_group(required=True)
         group.add_argument("--task", type=Path)
         group.add_argument("message", nargs="?")
+        parser.add_argument("--process", help="refuse unless the agent still has this process ID")
         options = parser.parse_args(args)
         text = options.task.read_text() if options.task else options.message
-        item = team.deliver(find_agent(options.target, panes()), text, cmd == "assign")
+        row = find_agent(options.target, panes())
+        if options.process and options.process != row["process"]:
+            raise ValueError("Agent or worktree changed")
+        item = team.deliver(row, text, cmd == "assign")
         if item:
             print(item["id"])
     elif cmd == "launch":
