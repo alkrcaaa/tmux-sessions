@@ -32,6 +32,8 @@ WAIT = re.compile(
     r"would you like to run|[\[(]y/n[\])]|action required",
     re.IGNORECASE | re.MULTILINE,
 )
+# The footer of Agy's command list under a typed "/". It offers completions and asks nothing.
+SUGGEST = re.compile(r"^.*\benter select\b.*\btab complete\b.*$", re.IGNORECASE | re.MULTILINE)
 WORK = re.compile(
     r"esc to (interrupt|cancel|stop)|ctrl.c to interrupt|^\W*initializing\.\.\.", re.IGNORECASE | re.MULTILINE
 )
@@ -99,7 +101,7 @@ def server():
 
 def state_of(screen, title):
     tail = "\n".join([line for line in screen.splitlines() if line.strip()][-15:])
-    if WAIT.search(tail):
+    if WAIT.search(SUGGEST.sub("", tail)):
         return "waiting"
     if WORK.search(tail) or re.match("[⠀-⣿]", title):
         return "working"
