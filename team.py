@@ -169,7 +169,8 @@ def repo_info(path):
     return root, branch, (info + (f" Δ{len(lines) - 1}" if len(lines) > 1 else "")).strip()
 
 
-def panes(detail=True):
+def panes(detail=True, only=None):
+    """All panes, or just one: reading every screen and repository takes about a second."""
     fmt = "\t".join("#{" + k + "}" for k in FIELDS)
     raw = tm("list-panes", "-a", "-F", fmt, check=False)
     table = process_table()
@@ -180,6 +181,8 @@ def panes(detail=True):
         if len(fields) != len(FIELDS):
             continue
         sid, session, wid, pid, cmd, cwd, shell, mode, title = fields
+        if only and pid != only:
+            continue
         agent, leader, cpu, ram = resources(table, shell, cmd)
         state = state_of(capture(pid), title) if agent else "terminal"
         row = {
@@ -370,7 +373,8 @@ def deliver(row, text, assign=False):
     if not text.strip() or len(text) > 32000 or re.search(r"[\x00-\x08\x0b-\x1f\x7f]", text):
         raise ValueError("Use plain text, up to 32000 characters")
     pid = row["pane_id"]
-    fresh = find_agent(pid, panes())
+    # Only a task needs to know who else has the tree open.
+    fresh = find_agent(pid, panes(only=None if assign else pid))
     if any(fresh[k] != row[k] for k in ("process", "agent", "cwd", "branch")):
         raise ValueError("Agent or worktree changed")
     if fresh["blocked"]:
@@ -403,7 +407,7 @@ def deliver(row, text, assign=False):
         tm("load-buffer", "-b", buf, "-", data=text)
         tm("paste-buffer", "-p", "-d", "-b", buf, "-t", pid)
         time.sleep(0.15)
-        after = find_agent(pid, panes(False))
+        after = find_agent(pid, panes(False, pid))
         if (
             after["process"] != row["process"]
             or after["blocked"]

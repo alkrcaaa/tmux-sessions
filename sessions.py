@@ -144,7 +144,8 @@ def main(argv):
         parser.add_argument("--process", help="refuse unless the agent still has this process ID")
         options = parser.parse_args(args)
         text = options.task.read_text() if options.task else options.message
-        row = find_agent(options.target, panes())
+        one = options.target if cmd == "send" and options.target.startswith("%") else None
+        row = find_agent(options.target, panes(only=one))
         if options.process and options.process != row["process"]:
             raise ValueError("Agent or worktree changed")
         item = team.deliver(row, text, cmd == "assign")
