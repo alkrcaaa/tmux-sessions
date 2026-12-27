@@ -27,7 +27,7 @@ LAUNCH = {
 }
 WAIT = re.compile(
     r"waiting for user confirmation|allow execution|^\s*[❯›>]?\s*1\. (yes|allow)\b|"
-    r"enter to select|do you want to (proceed|make|create|allow)|"
+    r"enter to select|enter select +esc close|do you want to (proceed|make|create|allow)|"
     r"^\s*[❯›>]?\s*(1\. )?yes, i trust\b|enter (to )?confirm\b|press enter to continue|"
     r"would you like to run|[\[(]y/n[\])]|action required",
     re.IGNORECASE | re.MULTILINE,

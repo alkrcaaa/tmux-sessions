@@ -109,7 +109,15 @@ def main(argv):
             tasks = team.history()
             for row in rows:
                 task = next(
-                    (t for t in tasks if t["pane_id"] == row["pane_id"] and t["status"] == "assigned"), None
+                    (
+                        t
+                        for t in tasks
+                        if t["pane_id"] == row["pane_id"]
+                        and t["status"] == "assigned"
+                        # A task whose agent has since exited no longer holds the pane.
+                        and t.get("process", row["process"]) == row["process"]
+                    ),
+                    None,
                 )
                 row["task_id"] = task["id"] if task else None
                 row["task_started"] = task["started"] if task else None

@@ -60,6 +60,8 @@ class State(unittest.TestCase):
         )
         self.assertEqual(team.state_of("  .  Initializing...", ""), "working")
         self.assertEqual(team.state_of("> 1. Sign in\n  Press enter to continue", ""), "waiting")
+        menu = "Switch model\n> Wait until quota resets 2:04 PM\nKeyboard: ↑/↓ Navigate  enter Select  esc Close"
+        self.assertEqual(team.state_of(menu, ""), "waiting")
         self.assertEqual(team.state_of("", ""), "unknown")
 
     def test_safe_targets(self):
