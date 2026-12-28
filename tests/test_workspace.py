@@ -440,3 +440,37 @@ class PrivateServer(unittest.TestCase):
         self.assertEqual(self.tmux("show", "-gv", "popup-style"), "bg=default,fg=default")
         self.assertEqual(self.tmux("show", "-gv", "mouse"), "on")
         self.assertIn("Workspace", self.tmux("list-keys", "-T", "root", "MouseDown1Status"))
+
+    def test_agy_working_state_from_spinner_and_db(self):
+        import sqlite3
+
+        self.assertEqual(team.state_of("⣻ 0/5 steps · Running command...\n>\nauto · Gemini Neon", "karaca"), "working")
+        self.assertEqual(team.state_of("Ready\n>\n? for shortcuts", "karaca"), "idle")
+        with tempfile.TemporaryDirectory() as tmp:
+            cid = "11111111-2222-3333-4444-555555555555"
+            db_dir = Path(tmp) / ".gemini" / "antigravity-cli" / "conversations"
+            db_dir.mkdir(parents=True)
+            db = db_dir / f"{cid}.db"
+            con = sqlite3.connect(db)
+            con.execute("CREATE TABLE steps (idx INT, step_type INT, status INT)")
+            con.execute("INSERT INTO steps VALUES (1, 15, 3), (2, 132, 2)")
+            con.commit()
+            con.close()
+            fake_fd = type("E", (), {"path": "/proc/1/fd/9"})()
+            with (
+                patch.object(team, "HOME", Path(tmp)),
+                patch("os.path.isdir", return_value=True),
+                patch("os.scandir", return_value=[fake_fd]),
+                patch("os.readlink", return_value=str(db)),
+            ):
+                self.assertEqual(team.agy_state("1"), "working")
+                con = sqlite3.connect(db)
+                con.execute("UPDATE steps SET status = 9 WHERE idx = 2")
+                con.commit()
+                con.close()
+                self.assertEqual(team.agy_state("1"), "waiting")
+                con = sqlite3.connect(db)
+                con.execute("UPDATE steps SET status = 3 WHERE idx = 2")
+                con.commit()
+                con.close()
+                self.assertEqual(team.agy_state("1"), "idle")

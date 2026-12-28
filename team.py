@@ -6,6 +6,7 @@ import os
 import re
 import shlex
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -35,7 +36,9 @@ WAIT = re.compile(
 # The footer of Agy's command list under a typed "/". It offers completions and asks nothing.
 SUGGEST = re.compile(r"^.*\benter select\b.*\btab complete\b.*$", re.IGNORECASE | re.MULTILINE)
 WORK = re.compile(
-    r"esc to (interrupt|cancel|stop)|\besc (again to )?interrupt\b|ctrl.c to interrupt|^\W*initializing\.\.\.", re.IGNORECASE | re.MULTILINE
+    r"esc to (interrupt|cancel|stop)|\besc (again to )?interrupt\b|ctrl.c to interrupt|^\W*initializing\.\.\."
+    r"|^\s*[⠀-⣿]\s+\S",
+    re.IGNORECASE | re.MULTILINE,
 )
 # The prompt sign of an input line. Qwen shows "*" in YOLO mode.
 INPUT = re.compile(r"\s*[>❯›*]\s+")
@@ -97,6 +100,45 @@ def theme():
 def server():
     identity = tm("display-message", "-p", "#{socket_path}:#{pid}:#{start_time}")
     return hashlib.sha256(identity.encode()).hexdigest()[:16]
+
+
+def agy_state(pid):
+    """Authoritative run state from Agy's open conversation SQLite DB, or '' when unavailable."""
+    cid = ""
+    if os.path.isdir("/proc/self/fd"):
+        try:
+            for fd in os.scandir(f"/proc/{pid}/fd"):
+                try:
+                    target = os.readlink(fd.path)
+                except OSError:
+                    continue
+                m = re.search(r"/(?:presence|conversations)/([0-9a-f-]{36})\.(?:lock|db)$", target)
+                if m:
+                    cid = m.group(1)
+                    break
+        except OSError:
+            pass
+    else:
+        raw = run("lsof", "-a", "-p", str(pid), "-Fn", check=False)
+        m = re.search(r"^n.*/(?:presence|conversations)/([0-9a-f-]{36})\.(?:lock|db)$", raw, re.MULTILINE)
+        if m:
+            cid = m.group(1)
+    if not cid:
+        return ""
+    db = HOME / ".gemini" / "antigravity-cli" / "conversations" / f"{cid}.db"
+    if not db.is_file():
+        return ""
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=0.5)
+        try:
+            statuses = {row[0] for row in con.execute("SELECT DISTINCT status FROM steps WHERE status IN (1, 2, 8, 9, 11)")}
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return ""
+    if 9 in statuses:
+        return "waiting"
+    return "working" if statuses else "idle"
 
 
 def state_of(screen, title):
@@ -187,6 +229,10 @@ def panes(detail=True, only=None):
             continue
         agent, leader, cpu, ram = resources(table, shell, cmd)
         state = state_of(capture(pid), title) if agent else "terminal"
+        if agent == "agy":
+            db_state = agy_state(leader)
+            if db_state == "waiting" or (db_state == "working" and state != "waiting"):
+                state = db_state
         row = {
             "sid": sid,
             "session": session,
