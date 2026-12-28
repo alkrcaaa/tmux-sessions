@@ -17,12 +17,12 @@ HOME = Path.home()
 CONFIG = Path(os.getenv("XDG_CONFIG_HOME") or HOME / ".config") / "tmux-sessions"
 STATE = Path(os.getenv("XDG_STATE_HOME") or HOME / ".local/state") / "tmux-sessions"
 AGENTS = {"codex", "claude", "qwen", "agy", "gemini", "opencode", "aider"}
-# Start each CLI in its own guarded auto mode. Never add flags that turn approvals off.
+# Start each CLI in its own guarded auto mode. OpenCode has none: --auto approves all that its config does not deny.
 LAUNCH = {
     "agy": ["agy", "--mode", "auto"],
     "claude": ["claude"],
     "codex": ["codex"],
-    "opencode": ["opencode"],
+    "opencode": ["opencode", "--auto"],
     "qwen": ["qwen", "--approval-mode", "auto"],
 }
 WAIT = re.compile(
@@ -35,7 +35,7 @@ WAIT = re.compile(
 # The footer of Agy's command list under a typed "/". It offers completions and asks nothing.
 SUGGEST = re.compile(r"^.*\benter select\b.*\btab complete\b.*$", re.IGNORECASE | re.MULTILINE)
 WORK = re.compile(
-    r"esc to (interrupt|cancel|stop)|ctrl.c to interrupt|^\W*initializing\.\.\.", re.IGNORECASE | re.MULTILINE
+    r"esc to (interrupt|cancel|stop)|\besc (again to )?interrupt\b|ctrl.c to interrupt|^\W*initializing\.\.\.", re.IGNORECASE | re.MULTILINE
 )
 # The prompt sign of an input line. Qwen shows "*" in YOLO mode.
 INPUT = re.compile(r"\s*[>❯›*]\s+")

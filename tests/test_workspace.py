@@ -54,6 +54,7 @@ class State(unittest.TestCase):
     def test_states(self):
         self.assertEqual(team.state_of("Allow execution", ""), "waiting")
         self.assertEqual(team.state_of("ESC to interrupt", ""), "working")
+        self.assertEqual(team.state_of("  ⬝⬝■■ esc interrupt      19.1K (4%)  ctrl+p commands", ""), "working")  # OpenCode
         self.assertEqual(team.state_of("Ready", ""), "idle")
         self.assertEqual(
             team.state_of("Do you trust it?\n> Yes, I trust this folder\n  No, exit", ""), "waiting"
