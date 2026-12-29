@@ -64,6 +64,8 @@ class State(unittest.TestCase):
         menu = "Switch model\n> Wait until quota resets 2:04 PM\nKeyboard: ↑/↓ Navigate  enter Select  esc Close"
         self.assertEqual(team.state_of(menu, ""), "waiting")
         self.assertEqual(team.state_of("Select Model\n› 1. A\n  enter select · esc back", ""), "waiting")
+        folder = "Trust this folder?\n\u203a 1. Trust and continue\n  2. Back\n\n  enter continue \u00b7 esc back \u00b7 ^c quit"  # Codex
+        self.assertEqual(team.state_of(folder, ""), "waiting")
         typed = "> /model\n> /model  Set a model\n  ↑/↓ Navigate · enter Select · tab Complete"
         self.assertEqual(team.state_of(typed, ""), "idle")
         self.assertEqual(team.state_of("Do you want to proceed?\n" + typed, ""), "waiting")
