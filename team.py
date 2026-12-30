@@ -141,6 +141,57 @@ def agy_state(pid):
     return "working" if statuses else "idle"
 
 
+def codex_question(pid):
+    """What Codex asked without stopping: {"at", "questions": [{"title", "options"}]}, or None.
+
+    Its request_user_input_async returns at once and the turn goes on, so the screen says working, later idle.
+    The question counts as open until the next message of the user in the session file, which Codex holds open.
+    """
+    found = []
+    fd = Path(f"/proc/{pid}/fd")
+    if fd.is_dir():
+        for link in fd.glob("*"):
+            try:
+                found.append(os.readlink(link))
+            except OSError:
+                pass
+    else:
+        raw = run("lsof", "-a", "-p", str(pid), "-Fn", check=False)
+        found = [line[1:] for line in raw.splitlines() if line.startswith("n")]
+    files = {Path(x) for x in found if re.search(r"/sessions/.*/rollout-[^/]+\.jsonl$", x)}
+    try:
+        path = max(files, key=lambda p: p.stat().st_mtime, default=None)
+        if not path:
+            return None
+        with path.open("rb") as f:
+            f.seek(max(0, path.stat().st_size - 2_000_000))
+            data = f.read()
+    except OSError:
+        return None
+    if b"request_user_input_async" not in data:
+        return None
+    asked, at = [], ""
+    for raw in reversed(data.split(b"\n")):
+        if b"request_user_input_async" not in raw and b'"user"' not in raw:
+            continue
+        try:
+            line = json.loads(raw)
+            item = line["payload"]
+            if item.get("type") == "message" and item.get("role") == "user":
+                kinds = (item.get("internal_chat_message_metadata_passthrough") or {}).get("content_item_kinds")
+                text = item["content"][0].get("text", "") if item.get("content") else ""
+                # AGENTS.md and the environment are written as messages of the user too.
+                if any(k.startswith("user.") for k in kinds) if kinds else not text.startswith(("<", "# AGENTS.md")):
+                    break
+            elif item.get("type") == "function_call" and item.get("name") == "request_user_input_async":
+                new = [{"title": str(q["title"]), "options": [str(o) for o in q.get("options") or []]}
+                       for q in json.loads(item["arguments"])["questions"]]
+                asked, at = new + asked, at or line["timestamp"]
+        except (ValueError, KeyError, TypeError, AttributeError, IndexError):
+            continue
+    return {"at": at, "questions": asked} if asked else None
+
+
 def state_of(screen, title):
     tail = "\n".join([line for line in screen.splitlines() if line.strip()][-15:])
     if WAIT.search(SUGGEST.sub("", tail)):
@@ -248,6 +299,8 @@ def panes(detail=True, only=None):
             "memory_mb": ram,
             "blocked": mode != "0",
         }
+        if agent == "codex" and (question := codex_question(leader)):
+            row["question"] = question  # beside the state: an answer goes to a working agent as a message
         if detail:
             if cwd not in repos:
                 repos[cwd] = repo_info(cwd)

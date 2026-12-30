@@ -20,7 +20,7 @@ def tmux_colors(name):
 
 def badge(rows):
     waiting = [r for r in rows if r["state"] == "waiting"]
-    names = {r["pane_id"]: r["session"] for r in waiting}
+    names = {r["pane_id"]: r["session"] for r in rows if r["state"] == "waiting" or r.get("question")}
     path = STATE / ("wait-" + team.server() + ".json")
     old = read(path, {})
     if old != names:
@@ -135,6 +135,8 @@ def main(argv):
                 print(
                     f"{p['pane_id']:5} {p['agent']:10} {p['state']:9} {p['session']:16} {p['branch']}  {p['cwd']}"
                 )
+                for q in p.get("question", {}).get("questions", []):
+                    print("      asks: " + " ".join(q["title"].split()))
     elif cmd in ("assign", "send"):
         parser = argparse.ArgumentParser(prog="tmux-sessions " + cmd)
         parser.add_argument("target")

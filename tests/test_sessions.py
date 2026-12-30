@@ -1,11 +1,41 @@
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class CodexQuestion(unittest.TestCase):
+    ASK = {"type": "function_call", "name": "request_user_input_async", "call_id": "c",
+           "arguments": json.dumps({"questions": [{"title": "Which color?", "options": ["Red", "Blue"]}]})}
+
+    @staticmethod
+    def user(text, kind):
+        return {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}],
+                "internal_chat_message_metadata_passthrough": {"content_item_kinds": [kind]} if kind else None}
+
+    def read(self, *items):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "sessions/2026/12/31/rollout-x.jsonl")
+            path.parent.mkdir(parents=True)
+            path.write_text("".join(json.dumps({"timestamp": f"2026-12-31T00:00:0{i}.000Z", "payload": x}) + "\n" for i, x in enumerate(items)))
+            code = "import json, os, sys; sys.path.insert(0, sys.argv[1]); import team; f = open(sys.argv[2]); print(json.dumps(team.codex_question(os.getpid())))"
+            return json.loads(subprocess.check_output([sys.executable, "-B", "-c", code, str(ROOT), str(path)], text=True))
+
+    def test_open_until_the_user_writes(self):
+        start = self.user("do it", "user.text")
+        mention = {"type": "function_call_output", "output": 'grep: request_user_input_async "user"'}
+        rules = self.user("# AGENTS.md instructions", "agents_md.instructions")
+        got = self.read(start, self.ASK, {"type": "function_call_output", "output": "accepted"}, mention, rules, {"type": "task_complete"})
+        self.assertEqual(got, {"at": "2026-12-31T00:00:01.000Z", "questions": [{"title": "Which color?", "options": ["Red", "Blue"]}]})
+        self.assertEqual(len(self.read(start, self.ASK, self.ASK)["questions"]), 2)
+        self.assertIsNone(self.read(start, self.ASK, self.user("Red", "user.text")))
+        self.assertIsNone(self.read(start, self.ASK, self.user("Red", None)))
+        self.assertIsNone(self.read(start, mention))
 
 
 class Cli(unittest.TestCase):
